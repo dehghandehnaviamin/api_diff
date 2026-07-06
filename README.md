@@ -27,6 +27,8 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 | Capability                  | Description                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------- |
 | **Change detection**        | Endpoints, methods, parameters, request/response bodies, schemas, auth, servers, tags |
+| **OpenAPI 3.1 dialect**     | Full JSON Schema dialect support                                                      |
+| **Schema `$ref` handling**  | `$ref` resolution and deep schema diffing                                             |
 | **Severity classification** | `BREAKING` · `LIKELY BREAKING` · `WARNING` · `SAFE` · `INFORMATION`                   |
 | **Semantic versioning**     | Automatic `PATCH` / `MINOR` / `MAJOR` recommendation with explanation                 |
 | **Compatibility score**     | 0–100 score with risk level and confidence                                            |
@@ -228,8 +230,8 @@ open report.html
 
 ## Roadmap
 
-- [ ] OpenAPI 3.1 JSON Schema dialect full support
-- [ ] `$ref` resolution and deep schema diffing
+- [X] OpenAPI 3.1 JSON Schema dialect full support
+- [X] `$ref` resolution and deep schema diffing
 - [ ] Endpoint rename detection (heuristic)
 - [ ] GitHub PR comment integration
 - [ ] WASM playground

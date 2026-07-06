@@ -57,7 +57,7 @@ fn html_report_is_self_contained() {
     let html =
         api_diff::report::html::render(&report, api_diff::report::ReportOptions { theme: "dark" });
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("api_diff"));
+    assert!(html.contains("API Diff"));
     assert!(html.contains("Compatibility Score"));
 }
 

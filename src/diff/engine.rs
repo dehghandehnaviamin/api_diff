@@ -1,4 +1,7 @@
 use crate::diff::{
+    change::make_change,
+    resolve::SpecRefs,
+    schema::{SchemaCompareCtx, schema_type_label},
     ApiMetadata, Change, ChangeCategory, ChangeKind, DiffReport, DiffStatistics, Severity,
 };
 use crate::parser::ParsedSpec;
@@ -6,7 +9,6 @@ use crate::utils::normalize_path;
 use indexmap::IndexMap;
 use openapiv3::{
     Components, OpenAPI, Operation, Parameter, ParameterSchemaOrContent, PathItem, ReferenceOr,
-    Schema, SchemaKind, Type,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,12 +70,19 @@ pub fn compare(old: &ParsedSpec, new: &ParsedSpec) -> crate::errors::Result<Diff
         changes.push(change);
     };
 
+    let old_refs = SpecRefs::new(&old.spec);
+    let new_refs = SpecRefs::new(&new.spec);
+    let schema_ctx = SchemaCompareCtx {
+        old_refs: &old_refs,
+        new_refs: &new_refs,
+    };
+
     compare_info(old, new, &mut push);
     compare_servers(old, new, &mut push);
     compare_tags(old, new, &mut push);
     compare_security_schemes(old, new, &mut push);
-    compare_paths(old, new, &mut push);
-    compare_schemas(old, new, &mut push);
+    compare_paths(old, new, &schema_ctx, &old_refs, &new_refs, &mut push);
+    compare_schemas(old, new, &schema_ctx, &mut push);
 
     let report = build_report(old, new, changes);
     let _ = counter; // used for future id generation expansion
@@ -314,7 +323,14 @@ fn compare_security_schemes(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn F
     }
 }
 
-fn compare_paths(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn FnMut(Change)) {
+fn compare_paths(
+    old: &ParsedSpec,
+    new: &ParsedSpec,
+    schema_ctx: &SchemaCompareCtx<'_>,
+    old_refs: &SpecRefs<'_>,
+    new_refs: &SpecRefs<'_>,
+    push: &mut dyn FnMut(Change),
+) {
     let old_paths: BTreeMap<String, &PathItem> = old
         .spec
         .paths
@@ -366,11 +382,27 @@ fn compare_paths(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn FnMut(Change
     }
 
     for path in old_set.intersection(&new_set) {
-        compare_path_item(path, old_paths[path], new_paths[path], push);
+        compare_path_item(
+            path,
+            old_paths[path],
+            new_paths[path],
+            schema_ctx,
+            old_refs,
+            new_refs,
+            push,
+        );
     }
 }
 
-fn compare_path_item(path: &str, old: &PathItem, new: &PathItem, push: &mut dyn FnMut(Change)) {
+fn compare_path_item(
+    path: &str,
+    old: &PathItem,
+    new: &PathItem,
+    schema_ctx: &SchemaCompareCtx<'_>,
+    old_refs: &SpecRefs<'_>,
+    new_refs: &SpecRefs<'_>,
+    push: &mut dyn FnMut(Change),
+) {
     let old_ops: BTreeMap<&str, &Operation> = path_operations(old).into_iter().collect();
     let new_ops: BTreeMap<&str, &Operation> = path_operations(new).into_iter().collect();
     let methods: BTreeSet<_> = old_ops.keys().chain(new_ops.keys()).copied().collect();
@@ -409,17 +441,30 @@ fn compare_path_item(path: &str, old: &PathItem, new: &PathItem, push: &mut dyn 
                 ));
             }
             (Some(old_op), Some(new_op)) => {
-                compare_operation(path, method, old_op, new_op, push);
+                compare_operation(
+                    path,
+                    method,
+                    old_op,
+                    new_op,
+                    schema_ctx,
+                    old_refs,
+                    new_refs,
+                    push,
+                );
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare_operation(
     path: &str,
     method: &str,
     old: &Operation,
     new: &Operation,
+    schema_ctx: &SchemaCompareCtx<'_>,
+    old_refs: &SpecRefs<'_>,
+    new_refs: &SpecRefs<'_>,
     push: &mut dyn FnMut(Change),
 ) {
     let op_path = format!("{path} [{method}]");
@@ -456,9 +501,33 @@ fn compare_operation(
         }
     }
 
-    compare_parameters(&op_path, &old.parameters, &new.parameters, push);
-    compare_request_body(&op_path, &old.request_body, &new.request_body, push);
-    compare_responses(&op_path, &old.responses, &new.responses, push);
+    compare_parameters(
+        &op_path,
+        &old.parameters,
+        &new.parameters,
+        schema_ctx,
+        old_refs,
+        new_refs,
+        push,
+    );
+    compare_request_body(
+        &op_path,
+        &old.request_body,
+        &new.request_body,
+        schema_ctx,
+        old_refs,
+        new_refs,
+        push,
+    );
+    compare_responses(
+        &op_path,
+        &old.responses,
+        &new.responses,
+        schema_ctx,
+        old_refs,
+        new_refs,
+        push,
+    );
     compare_operation_security(&op_path, &old.security, &new.security, push);
 }
 
@@ -466,10 +535,13 @@ fn compare_parameters(
     base: &str,
     old: &[ReferenceOr<Parameter>],
     new: &[ReferenceOr<Parameter>],
+    schema_ctx: &SchemaCompareCtx<'_>,
+    old_refs: &SpecRefs<'_>,
+    new_refs: &SpecRefs<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    let old_map = parameter_map(old);
-    let new_map = parameter_map(new);
+    let old_map = parameter_map(old, old_refs);
+    let new_map = parameter_map(new, new_refs);
 
     let old_keys: BTreeSet<_> = old_map.keys().cloned().collect();
     let new_keys: BTreeSet<_> = new_map.keys().cloned().collect();
@@ -561,15 +633,20 @@ fn compare_parameters(
             &param_path,
             &old_p.parameter_data_ref().format,
             &new_p.parameter_data_ref().format,
+            schema_ctx,
             push,
         );
     }
 }
 
-fn parameter_map(params: &[ReferenceOr<Parameter>]) -> BTreeMap<String, Parameter> {
+fn parameter_map(params: &[ReferenceOr<Parameter>], refs: &SpecRefs<'_>) -> BTreeMap<String, Parameter> {
     let mut map = BTreeMap::new();
     for param in params {
-        if let ReferenceOr::Item(p) = param {
+        let resolved = match param {
+            ReferenceOr::Item(p) => Some(p),
+            ReferenceOr::Reference { reference } => refs.resolve_parameter(reference),
+        };
+        if let Some(p) = resolved {
             let data = p.parameter_data_ref();
             let key = format!("{}:{}", parameter_location(p), data.name);
             map.insert(key, p.clone());
@@ -587,30 +664,38 @@ fn compare_parameter_schema(
     path: &str,
     old: &ParameterSchemaOrContent,
     new: &ParameterSchemaOrContent,
+    schema_ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    let old_schema = parameter_schema_label(old);
-    let new_schema = parameter_schema_label(new);
-    if old_schema != new_schema {
-        push(make_change(
-            Severity::LikelyBreaking,
-            ChangeCategory::Parameter,
-            ChangeKind::Modified,
-            path,
-            "Parameter type changed",
-            "The parameter schema or type changed.",
-            old_schema,
-            new_schema,
-            "Clients may fail validation or serialization.",
-            "Prefer additive schema changes and widen types cautiously.",
-            vec!["parameter".into(), "schema".into()],
-        ));
+    match (old, new) {
+        (
+            ParameterSchemaOrContent::Schema(old_schema),
+            ParameterSchemaOrContent::Schema(new_schema),
+        ) => {
+            schema_ctx.compare_schema_refs(path, Some(old_schema), Some(new_schema), true, push);
+        }
+        _ if parameter_schema_label(old) != parameter_schema_label(new) => {
+            push(make_change(
+                Severity::LikelyBreaking,
+                ChangeCategory::Parameter,
+                ChangeKind::Modified,
+                path,
+                "Parameter type changed",
+                "The parameter schema or type changed.",
+                parameter_schema_label(old),
+                parameter_schema_label(new),
+                "Clients may fail validation or serialization.",
+                "Prefer additive schema changes and widen types cautiously.",
+                vec!["parameter".into(), "schema".into()],
+            ));
+        }
+        _ => {}
     }
 }
 
 fn parameter_schema_label(schema: &ParameterSchemaOrContent) -> Option<String> {
     match schema {
-        ParameterSchemaOrContent::Schema(ReferenceOr::Item(s)) => Some(schema_summary(s)),
+        ParameterSchemaOrContent::Schema(ReferenceOr::Item(s)) => Some(schema_type_label(s)),
         ParameterSchemaOrContent::Schema(ReferenceOr::Reference { reference }) => {
             Some(reference.clone())
         }
@@ -624,9 +709,21 @@ fn compare_request_body(
     base: &str,
     old: &Option<ReferenceOr<openapiv3::RequestBody>>,
     new: &Option<ReferenceOr<openapiv3::RequestBody>>,
+    schema_ctx: &SchemaCompareCtx<'_>,
+    old_refs: &SpecRefs<'_>,
+    new_refs: &SpecRefs<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    match (old, new) {
+    let old_body = old.as_ref().and_then(|body| match body {
+        ReferenceOr::Item(item) => Some(item),
+        ReferenceOr::Reference { reference } => old_refs.resolve_request_body(reference),
+    });
+    let new_body = new.as_ref().and_then(|body| match body {
+        ReferenceOr::Item(item) => Some(item),
+        ReferenceOr::Reference { reference } => new_refs.resolve_request_body(reference),
+    });
+
+    match (old_body, new_body) {
         (None, None) => {}
         (Some(_), None) => {
             push(make_change(
@@ -658,7 +755,7 @@ fn compare_request_body(
                 vec!["request".into(), "added".into()],
             ));
         }
-        (Some(ReferenceOr::Item(old_body)), Some(ReferenceOr::Item(new_body))) => {
+        (Some(old_body), Some(new_body)) => {
             if old_body.required != new_body.required && new_body.required {
                 push(make_change(
                     Severity::Breaking,
@@ -679,10 +776,10 @@ fn compare_request_body(
                 &old_body.content,
                 &new_body.content,
                 true,
+                schema_ctx,
                 push,
             );
         }
-        _ => {}
     }
 }
 
@@ -690,6 +787,9 @@ fn compare_responses(
     base: &str,
     old: &openapiv3::Responses,
     new: &openapiv3::Responses,
+    schema_ctx: &SchemaCompareCtx<'_>,
+    old_refs: &SpecRefs<'_>,
+    new_refs: &SpecRefs<'_>,
     push: &mut dyn FnMut(Change),
 ) {
     let old_codes = response_codes(old);
@@ -733,16 +833,21 @@ fn compare_responses(
     }
 
     for code in old_codes.intersection(&new_codes) {
-        let old_resp = get_response(old, code);
-        let new_resp = get_response(new, code);
-        if let (Some(ReferenceOr::Item(old_r)), Some(ReferenceOr::Item(new_r))) =
-            (old_resp, new_resp)
-        {
+        let old_resp = get_response(old, code).and_then(|resp| match resp {
+            ReferenceOr::Item(item) => Some(item),
+            ReferenceOr::Reference { reference } => old_refs.resolve_response(reference),
+        });
+        let new_resp = get_response(new, code).and_then(|resp| match resp {
+            ReferenceOr::Item(item) => Some(item),
+            ReferenceOr::Reference { reference } => new_refs.resolve_response(reference),
+        });
+        if let (Some(old_r), Some(new_r)) = (old_resp, new_resp) {
             compare_media_types(
                 &format!("{base} response {code}"),
                 &old_r.content,
                 &new_r.content,
                 false,
+                schema_ctx,
                 push,
             );
         }
@@ -772,6 +877,7 @@ fn compare_media_types(
     old: &IndexMap<String, openapiv3::MediaType>,
     new: &IndexMap<String, openapiv3::MediaType>,
     request: bool,
+    schema_ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
     let old_types: BTreeSet<_> = old.keys().cloned().collect();
@@ -820,7 +926,7 @@ fn compare_media_types(
     for media in old_types.intersection(&new_types) {
         let old_schema = old[media].schema.as_ref();
         let new_schema = new[media].schema.as_ref();
-        compare_schema_refs(
+        schema_ctx.compare_schema_refs(
             &format!("{base}.{media}"),
             old_schema,
             new_schema,
@@ -855,7 +961,12 @@ fn compare_operation_security(
     }
 }
 
-fn compare_schemas(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn FnMut(Change)) {
+fn compare_schemas(
+    old: &ParsedSpec,
+    new: &ParsedSpec,
+    schema_ctx: &SchemaCompareCtx<'_>,
+    push: &mut dyn FnMut(Change),
+) {
     let (Some(old_components), Some(new_components)) =
         (components(&old.spec), components(&new.spec))
     else {
@@ -901,424 +1012,12 @@ fn compare_schemas(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn FnMut(Chan
     }
 
     for key in old_keys.intersection(&new_keys) {
-        compare_schema_refs(
+        schema_ctx.compare_schema_refs(
             &format!("components.schemas.{key}"),
             Some(&old_schemas[key]),
             Some(&new_schemas[key]),
             false,
             push,
         );
-    }
-}
-
-fn compare_box_schema_refs(
-    path: &str,
-    old: Option<&ReferenceOr<Box<Schema>>>,
-    new: Option<&ReferenceOr<Box<Schema>>>,
-    request: bool,
-    push: &mut dyn FnMut(Change),
-) {
-    match (old, new) {
-        (None, None) => {}
-        (Some(_), None) | (None, Some(_)) => {
-            push(make_change(
-                Severity::LikelyBreaking,
-                ChangeCategory::Schema,
-                ChangeKind::Modified,
-                path,
-                "Schema presence changed",
-                "Schema was added or removed at this location.",
-                old.map(schema_box_ref_label),
-                new.map(schema_box_ref_label),
-                "Structural changes may break clients.",
-                "Review schema changes carefully.",
-                vec!["schema".into()],
-            ));
-        }
-        (
-            Some(ReferenceOr::Reference { reference: old_ref }),
-            Some(ReferenceOr::Reference { reference: new_ref }),
-        ) => {
-            if old_ref != new_ref {
-                push(make_change(
-                    Severity::Warning,
-                    ChangeCategory::Schema,
-                    ChangeKind::Modified,
-                    path,
-                    "Schema reference changed",
-                    "The $ref target changed.",
-                    Some(old_ref.clone()),
-                    Some(new_ref.clone()),
-                    "May indicate incompatible model swap.",
-                    "Verify referenced schema compatibility.",
-                    vec!["schema".into(), "reference".into()],
-                ));
-            }
-        }
-        (Some(ReferenceOr::Item(old_schema)), Some(ReferenceOr::Item(new_schema))) => {
-            compare_inline_schemas(path, old_schema, new_schema, request, push);
-        }
-        _ => {
-            push(make_change(
-                Severity::LikelyBreaking,
-                ChangeCategory::Schema,
-                ChangeKind::Modified,
-                path,
-                "Schema structure changed",
-                "Inline schema replaced reference or vice versa.",
-                old.map(schema_box_ref_label),
-                new.map(schema_box_ref_label),
-                "May break serialization contracts.",
-                "Keep schema shapes stable across versions.",
-                vec!["schema".into()],
-            ));
-        }
-    }
-}
-
-fn schema_box_ref_label(schema: &ReferenceOr<Box<Schema>>) -> String {
-    match schema {
-        ReferenceOr::Reference { reference } => reference.clone(),
-        ReferenceOr::Item(s) => schema_summary(s),
-    }
-}
-
-fn compare_schema_refs(
-    path: &str,
-    old: Option<&ReferenceOr<Schema>>,
-    new: Option<&ReferenceOr<Schema>>,
-    request: bool,
-    push: &mut dyn FnMut(Change),
-) {
-    match (old, new) {
-        (None, None) => {}
-        (Some(_), None) | (None, Some(_)) => {
-            push(make_change(
-                Severity::LikelyBreaking,
-                ChangeCategory::Schema,
-                ChangeKind::Modified,
-                path,
-                "Schema presence changed",
-                "Schema was added or removed at this location.",
-                old.map(schema_ref_label),
-                new.map(schema_ref_label),
-                "Structural changes may break clients.",
-                "Review schema changes carefully.",
-                vec!["schema".into()],
-            ));
-        }
-        (
-            Some(ReferenceOr::Reference { reference: old_ref }),
-            Some(ReferenceOr::Reference { reference: new_ref }),
-        ) => {
-            if old_ref != new_ref {
-                push(make_change(
-                    Severity::Warning,
-                    ChangeCategory::Schema,
-                    ChangeKind::Modified,
-                    path,
-                    "Schema reference changed",
-                    "The $ref target changed.",
-                    Some(old_ref.clone()),
-                    Some(new_ref.clone()),
-                    "May indicate incompatible model swap.",
-                    "Verify referenced schema compatibility.",
-                    vec!["schema".into(), "reference".into()],
-                ));
-            }
-        }
-        (Some(ReferenceOr::Item(old_schema)), Some(ReferenceOr::Item(new_schema))) => {
-            compare_inline_schemas(path, old_schema, new_schema, request, push);
-        }
-        _ => {
-            push(make_change(
-                Severity::LikelyBreaking,
-                ChangeCategory::Schema,
-                ChangeKind::Modified,
-                path,
-                "Schema structure changed",
-                "Inline schema replaced reference or vice versa.",
-                old.map(schema_ref_label),
-                new.map(schema_ref_label),
-                "May break serialization contracts.",
-                "Keep schema shapes stable across versions.",
-                vec!["schema".into()],
-            ));
-        }
-    }
-}
-
-fn compare_inline_schemas(
-    path: &str,
-    old: &Schema,
-    new: &Schema,
-    request: bool,
-    push: &mut dyn FnMut(Change),
-) {
-    let old_type = schema_type_name(old);
-    let new_type = schema_type_name(new);
-    if old_type != new_type {
-        push(make_change(
-            Severity::Breaking,
-            ChangeCategory::Schema,
-            ChangeKind::Modified,
-            path,
-            "Schema type changed",
-            "The schema data type changed.",
-            old_type.clone(),
-            new_type.clone(),
-            "Clients expecting the old type may fail parsing.",
-            "Avoid changing types; add new fields instead.",
-            vec!["schema".into()],
-        ));
-    }
-
-    if let (Some(old_obj), Some(new_obj)) = (object_type(old), object_type(new)) {
-        compare_object_schemas(path, old_obj, new_obj, request, push);
-    }
-
-    if old.schema_data.nullable != new.schema_data.nullable {
-        let became_stricter = request && !new.schema_data.nullable;
-        push(make_change(
-            if became_stricter {
-                Severity::Breaking
-            } else {
-                Severity::Safe
-            },
-            ChangeCategory::Schema,
-            ChangeKind::Modified,
-            path,
-            "Nullable flag changed",
-            "Schema nullable property changed.",
-            Some(old.schema_data.nullable.to_string()),
-            Some(new.schema_data.nullable.to_string()),
-            if became_stricter {
-                "Null values previously accepted may now be rejected."
-            } else {
-                "Relaxing nullability improves compatibility."
-            },
-            "Avoid tightening nullability on requests.",
-            vec!["schema".into()],
-        ));
-    }
-
-    if old.schema_data.deprecated != new.schema_data.deprecated && new.schema_data.deprecated {
-        push(make_change(
-            Severity::Warning,
-            ChangeCategory::Schema,
-            ChangeKind::Deprecated,
-            path,
-            "Schema deprecated",
-            "Schema marked as deprecated.",
-            Some("false".into()),
-            Some("true".into()),
-            "Consumers should migrate to replacement models.",
-            "Provide migration guidance.",
-            vec!["schema".into(), "deprecated".into()],
-        ));
-    }
-}
-
-fn compare_object_schemas(
-    path: &str,
-    old: &openapiv3::ObjectType,
-    new: &openapiv3::ObjectType,
-    request: bool,
-    push: &mut dyn FnMut(Change),
-) {
-    let old_props: BTreeSet<_> = old.properties.keys().cloned().collect();
-    let new_props: BTreeSet<_> = new.properties.keys().cloned().collect();
-
-    for removed in old_props.difference(&new_props) {
-        let severity = if request {
-            Severity::Safe
-        } else {
-            Severity::Breaking
-        };
-        push(make_change(
-            severity,
-            ChangeCategory::Schema,
-            ChangeKind::Removed,
-            &format!("{path}.{removed}"),
-            "Property removed",
-            &format!("Field \"{removed}\" was removed."),
-            Some(removed.clone()),
-            None,
-            if request {
-                "Servers ignoring unknown fields remain compatible."
-            } else {
-                "Clients expecting this property may fail deserialization."
-            },
-            "Deprecate before removing.",
-            vec!["schema".into(), "property".into(), "removed".into()],
-        ));
-    }
-
-    for added in new_props.difference(&old_props) {
-        let required = new.required.contains(added);
-        let severity = if request && required {
-            Severity::Breaking
-        } else {
-            Severity::Safe
-        };
-        push(make_change(
-            severity,
-            ChangeCategory::Schema,
-            ChangeKind::Added,
-            &format!("{path}.{added}"),
-            "Property added",
-            &format!("Field \"{added}\" was added."),
-            None,
-            Some(added.clone()),
-            if required && request {
-                "Required request fields break clients not sending them."
-            } else {
-                "Generally backward compatible."
-            },
-            "Default new request fields to optional.",
-            vec!["schema".into(), "property".into(), "added".into()],
-        ));
-    }
-
-    let old_required: BTreeSet<_> = old.required.iter().cloned().collect();
-    let new_required: BTreeSet<_> = new.required.iter().cloned().collect();
-
-    for prop in old_props.intersection(&new_props) {
-        compare_box_schema_refs(
-            &format!("{path}.{prop}"),
-            old.properties.get(prop),
-            new.properties.get(prop),
-            request,
-            push,
-        );
-    }
-
-    for newly_required in new_required.difference(&old_required) {
-        if new_props.contains(newly_required.as_str()) {
-            push(make_change(
-                if request {
-                    Severity::Breaking
-                } else {
-                    Severity::Safe
-                },
-                ChangeCategory::Schema,
-                ChangeKind::Modified,
-                &format!("{path}.{newly_required}"),
-                "Property became required",
-                "A property is now required.",
-                Some("optional".into()),
-                Some("required".into()),
-                if request {
-                    "Clients not sending this field will fail validation."
-                } else {
-                    "Response now guarantees this field."
-                },
-                "Avoid requiring new request fields without a major bump.",
-                vec!["schema".into(), "required".into()],
-            ));
-        }
-    }
-
-    for newly_optional in old_required.difference(&new_required) {
-        if old_props.contains(newly_optional.as_str()) {
-            push(make_change(
-                Severity::Safe,
-                ChangeCategory::Schema,
-                ChangeKind::Modified,
-                &format!("{path}.{newly_optional}"),
-                "Property became optional",
-                "A property is no longer required.",
-                Some("required".into()),
-                Some("optional".into()),
-                "Relaxing requirements improves compatibility.",
-                "No action required.",
-                vec!["schema".into(), "required".into()],
-            ));
-        }
-    }
-
-    if old.additional_properties != new.additional_properties && request {
-        push(make_change(
-            Severity::Warning,
-            ChangeCategory::Schema,
-            ChangeKind::Modified,
-            path,
-            "Additional properties policy changed",
-            "additionalProperties behavior changed.",
-            Some(format!("{:?}", old.additional_properties)),
-            Some(format!("{:?}", new.additional_properties)),
-            "Clients sending extra fields may be rejected.",
-            "Keep additionalProperties permissive on requests.",
-            vec!["schema".into()],
-        ));
-    }
-}
-
-fn object_type(schema: &Schema) -> Option<&openapiv3::ObjectType> {
-    match &schema.schema_kind {
-        SchemaKind::Type(Type::Object(obj)) => Some(obj),
-        _ => None,
-    }
-}
-
-fn schema_type_name(schema: &Schema) -> Option<String> {
-    match &schema.schema_kind {
-        SchemaKind::Type(ty) => Some(match ty {
-            Type::String(_) => "string".into(),
-            Type::Number(_) => "number".into(),
-            Type::Integer(_) => "integer".into(),
-            Type::Boolean(_) => "boolean".into(),
-            Type::Array(_) => "array".into(),
-            Type::Object(_) => "object".into(),
-        }),
-        SchemaKind::Any(_) => Some("any".into()),
-        SchemaKind::OneOf { .. } => Some("oneOf".into()),
-        SchemaKind::AllOf { .. } => Some("allOf".into()),
-        SchemaKind::AnyOf { .. } => Some("anyOf".into()),
-        SchemaKind::Not { .. } => Some("not".into()),
-    }
-}
-
-fn schema_summary(schema: &Schema) -> String {
-    schema_type_name(schema).unwrap_or_else(|| "schema".into())
-}
-
-fn schema_ref_label(schema: &ReferenceOr<Schema>) -> String {
-    match schema {
-        ReferenceOr::Reference { reference } => reference.clone(),
-        ReferenceOr::Item(s) => schema_summary(s),
-    }
-}
-
-static CHANGE_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-#[allow(clippy::too_many_arguments)]
-fn make_change(
-    severity: Severity,
-    category: ChangeCategory,
-    kind: ChangeKind,
-    path: &str,
-    title: &str,
-    reason: &str,
-    old_value: Option<String>,
-    new_value: Option<String>,
-    impact: &str,
-    recommendation: &str,
-    tags: Vec<String>,
-) -> Change {
-    let id = CHANGE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Change {
-        id: format!("change-{id}"),
-        severity,
-        category,
-        kind,
-        path: path.to_string(),
-        title: title.to_string(),
-        reason: reason.to_string(),
-        old_value,
-        new_value,
-        impact: impact.to_string(),
-        recommendation: recommendation.to_string(),
-        tags,
     }
 }
