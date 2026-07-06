@@ -1,0 +1,22 @@
+// Jenkinsfile example for api_diff
+pipeline {
+    agent any
+    stages {
+        stage('API Compatibility') {
+            steps {
+                sh 'cargo install api_diff --locked'
+                sh '''
+                    api_diff openapi/baseline.yaml openapi/current.yaml \
+                        --sarif api-diff.sarif \
+                        --html api-diff-report.html \
+                        --fail-on-breaking
+                '''
+            }
+        }
+    }
+    post {
+        always {
+            archiveArtifacts artifacts: 'api-diff.sarif,api-diff-report.html', allowEmptyArchive: true
+        }
+    }
+}

@@ -1,0 +1,29 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        run: |
+          mkdir dist
+          cp target/release/api_diff dist/
+          cp README.md LICENSE CHANGELOG.md dist/
+          tar czf api_diff-linux-x64.tar.gz -C dist .
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: api_diff-linux-x64.tar.gz

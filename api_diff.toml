@@ -1,0 +1,14 @@
+# Ignore rules — paths or regex patterns
+[[ignore]]
+path = "info.version"
+severity = "INFORMATION"
+
+# Severity overrides for specific paths
+[severity_overrides]
+"servers" = "WARNING"
+
+[theme]
+default = "dark"
+
+[rules]
+treat_likely_breaking_as_breaking = false

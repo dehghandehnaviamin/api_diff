@@ -1,0 +1,19 @@
+# GitLab CI example for api_diff
+#
+# Copy to .gitlab-ci.yml or include in your pipeline.
+
+stages:
+  - test
+
+api-compatibility:
+  stage: test
+  image: rust:latest
+  script:
+    - cargo install api_diff --locked
+    - api_diff openapi/baseline.yaml openapi/current.yaml --sarif api-diff.sarif --fail-on-breaking
+  artifacts:
+    reports:
+      codequality: api-diff.sarif
+    paths:
+      - api-diff.sarif
+    when: always

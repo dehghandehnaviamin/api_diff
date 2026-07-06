@@ -1,0 +1,26 @@
+name: Bug Report
+description: Report a bug in api_diff
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Command and minimal OpenAPI snippets to reproduce.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: api_diff version
+      placeholder: "0.1.0"
+    validations:
+      required: true
