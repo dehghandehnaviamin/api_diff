@@ -223,7 +223,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dehghandehnaviamin/api_diff@v0.2.0
+      - uses: dehghandehnaviamin/api_diff@v0.2.1
         with:
           spec: openapi.yaml
 ```
@@ -246,7 +246,7 @@ To show changes on the lines of the specification, upload the SARIF report. This
 `security-events: write` permission:
 
 ```yaml
-      - uses: dehghandehnaviamin/api_diff@v0.2.0
+      - uses: dehghandehnaviamin/api_diff@v0.2.1
         with:
           spec: openapi.yaml
           sarif: api_diff.sarif
