@@ -66,6 +66,9 @@ pub struct SchemaCompareCtx<'a> {
     /// Pairs of differing `$ref`s already followed below the current root. Following a pair
     /// again would only repeat its changes, or never end for recursive schemas.
     visited: RefCell<BTreeSet<(String, String)>>,
+    /// Compositions that are being compared with a schema that is not one. That schema stays the
+    /// same while the references in the branches are followed, so they can lead back here.
+    comparing: RefCell<Vec<(String, String)>>,
 }
 
 impl<'a> SchemaCompareCtx<'a> {
@@ -74,6 +77,7 @@ impl<'a> SchemaCompareCtx<'a> {
             old_refs,
             new_refs,
             visited: RefCell::new(BTreeSet::new()),
+            comparing: RefCell::new(Vec::new()),
         }
     }
 
@@ -251,13 +255,24 @@ impl<'a> SchemaCompareCtx<'a> {
             };
         let both =
             composition(&old.schema_kind).is_some() && composition(&new.schema_kind).is_some();
+        if both {
+            compare_composition(self, path, keyword, &old_items, &new_items, request, push);
+            return true;
+        }
+
+        let pair = (format!("{old_items:?}"), format!("{new_items:?}"));
+        if self.comparing.borrow().contains(&pair) {
+            return true;
+        }
+        self.comparing.borrow_mut().push(pair);
         match (&old_items[..], &new_items[..]) {
             // The keyword is only on one side, so it does not belong in the path.
-            ([old], [new]) if !both => {
+            ([old], [new]) => {
                 self.compare_nodes(path, Some(old.into()), Some(new.into()), request, push);
             }
             (old, new) => compare_composition(self, path, keyword, old, new, request, push),
         }
+        self.comparing.borrow_mut().pop();
         true
     }
 

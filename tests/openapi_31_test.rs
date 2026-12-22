@@ -459,3 +459,19 @@ fn allowing_one_more_type_is_not_a_type_change() {
         (Breaking, Severity::Warning)
     );
 }
+
+#[test]
+fn compositions_that_contain_themselves_end() {
+    let spec = |a: Value| {
+        let mut spec = request(json!({ "$ref": "#/components/schemas/A" }));
+        spec["components"]["schemas"]["A"] = a;
+        spec
+    };
+    let itself = json!({ "$ref": "#/components/schemas/A" });
+    let plain = spec(json!({ "type": "string" }));
+    for branches in [json!([itself]), json!([itself, { "type": "integer" }])] {
+        let recursive = spec(json!({ "anyOf": branches }));
+        compare(&plain, &recursive);
+        compare(&recursive, &plain);
+    }
+}
