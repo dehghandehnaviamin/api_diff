@@ -141,7 +141,7 @@ impl<'s> Locator<'s> {
 
     fn find<'a>(&'a self, root: Cursor<'a>, path: &str) -> Cursor<'a> {
         if path.starts_with('/') {
-            return self.endpoint(root, path);
+            return self.endpoint(self.enter(root, "paths"), path);
         }
         if let Some(rest) = path.strip_prefix("components.schemas.") {
             let copied = self
@@ -156,6 +156,9 @@ impl<'s> Locator<'s> {
                 None => schemas,
             };
         }
+        if let Some(path) = path.strip_prefix("webhooks.") {
+            return self.endpoint(self.enter(root, "webhooks"), path);
+        }
         if let Some(name) = path.strip_prefix("components.securitySchemes.") {
             let schemes = self.enter(self.enter(root, "components"), "securitySchemes");
             return self.enter(schemes, name);
@@ -169,8 +172,8 @@ impl<'s> Locator<'s> {
             .fold(root, |cursor, key| self.enter(cursor, key))
     }
 
-    fn endpoint<'a>(&'a self, root: Cursor<'a>, path: &str) -> Cursor<'a> {
-        let paths = self.enter(root, "paths");
+    /// `paths` is the object that has the path items.
+    fn endpoint<'a>(&'a self, paths: Cursor<'a>, path: &str) -> Cursor<'a> {
         // A path can contain ` [` itself, so split where a method follows.
         let (path, rest) = path
             .match_indices(" [")
@@ -181,11 +184,17 @@ impl<'s> Locator<'s> {
             .node
             .entries()
             .iter()
-            .find(|(key, _, _)| normalize_path(key) == path)
-            .map(|(_, line, node)| self.follow(paths.to(node, *line)))
+            .find(|(key, _, _)| key == path || normalize_path(key) == path)
+            .map(|(_, line, node)| paths.to(node, *line))
         else {
             return paths;
         };
+        self.path_item(item, rest)
+    }
+
+    /// `rest` starts with ` [GET]` and continues into that operation.
+    fn path_item<'a>(&'a self, item: Cursor<'a>, rest: &str) -> Cursor<'a> {
+        let item = self.follow(item);
         let Some((method, rest)) = method(rest) else {
             return item;
         };
@@ -214,6 +223,17 @@ impl<'s> Locator<'s> {
                 };
             }
             return self.content(response, rest);
+        }
+        if let Some(rest) = rest.strip_prefix("callback ") {
+            let callbacks = self.enter(operation, "callbacks");
+            let Some((callback, rest)) = longest_key(callbacks, rest, &[' ']) else {
+                return callbacks;
+            };
+            let callback = self.follow(callback);
+            return match longest_key(callback, rest.trim_start(), &[' ']) {
+                Some((item, rest)) => self.path_item(item, rest),
+                None => callback,
+            };
         }
         operation
     }
@@ -263,15 +283,24 @@ impl<'s> Locator<'s> {
 
     /// Follows a path such as `.address.items.allOf[0].street.minLength`.
     fn schema<'a>(&'a self, start: Cursor<'a>, path: &str) -> Cursor<'a> {
+        /// Enough for branches of branches, while recursive schemas still come to an end.
+        const MAX_BRANCH_DEPTH: usize = 4;
+        self.schema_within(start, path, MAX_BRANCH_DEPTH)
+    }
+
+    fn schema_within<'a>(&'a self, start: Cursor<'a>, path: &str, depth: usize) -> Cursor<'a> {
         let mut cursor = start;
         let mut rest = path;
         while let Some(path) = rest.strip_prefix('.') {
             let schema = self.follow(cursor);
-            let property = schema
-                .node
-                .get("properties")
-                .and_then(|properties| longest_key(schema.to_item(properties), path, &['.']));
-            if let Some((next, after)) = property {
+            let named = |keyword: &str, path| {
+                let entries = schema.node.get(keyword)?;
+                longest_key(schema.to_item(entries), path, &['.'])
+            };
+            let keyed = ["patternProperties", "dependentSchemas"]
+                .into_iter()
+                .find_map(|keyword| named(keyword, path.strip_prefix(keyword)?.strip_prefix('.')?));
+            if let Some((next, after)) = named("properties", path).or(keyed) {
                 (cursor, rest) = (next, after);
                 continue;
             }
@@ -283,8 +312,19 @@ impl<'s> Locator<'s> {
             };
             let next = self.enter(schema, key);
             if std::ptr::eq(next.node, schema.node) {
-                // Not there. Stay at the reference that led here, if there was one.
-                return cursor;
+                // A branch that is merged into the schema when it is read is not in the path.
+                let mut branches = ["allOf", "anyOf", "oneOf"]
+                    .into_iter()
+                    .filter_map(|keyword| schema.node.get(keyword))
+                    .flat_map(Node::items)
+                    .map(|branch| schema.to_item(branch));
+                // Otherwise, stay at the reference that led here, if there was one.
+                return branches
+                    .find_map(|branch| {
+                        let found = self.schema_within(branch, rest, depth.checked_sub(1)?);
+                        (!std::ptr::eq(found.node, branch.node)).then_some(found)
+                    })
+                    .unwrap_or(cursor);
             }
             cursor = index
                 .and_then(|index| next.node.items().get(index))
@@ -552,6 +592,59 @@ components:
         ] {
             assert_eq!(line_of(SPEC, path), line, "{path}");
         }
+    }
+
+    #[test]
+    fn finds_what_3_1_adds() {
+        let spec = r##"openapi: 3.1.0
+webhooks:
+  new.pet:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - type: "null"
+                - type: object
+                  properties:
+                    name: { type: string }
+paths:
+  /a:
+    post:
+      callbacks:
+        done:
+          "{$request.body#/url}":
+            post:
+              requestBody:
+                content:
+                  application/json:
+                    schema:
+                      prefixItems:
+                        - type: string
+                        - type: object
+                          patternProperties:
+                            "^x.y":
+                              maxLength: 5
+"##;
+        let callback = "/a [POST] callback done {$request.body#/url}";
+        for (path, line) in [
+            ("webhooks.gone", 2),
+            ("webhooks.new.pet", 3),
+            ("webhooks.new.pet [POST]", 4),
+            ("webhooks.new.pet [POST] requestBody.application/json.name", 13),
+            ("/a [POST] callback gone {$url}", 17),
+            (callback, 19),
+            (&format!("{callback} [POST]"), 20),
+            (
+                &format!("{callback} [POST] requestBody.application/json.prefixItems[1].patternProperties.^x.y.maxLength"),
+                30,
+            ),
+        ] {
+            assert_eq!(line_of(spec, path), line, "{path}");
+        }
+        let cycle = "components:\n  schemas:\n    A: { allOf: [{ $ref: '#/components/schemas/A' }, { $ref: '#/components/schemas/A' }] }\n";
+        assert_eq!(line_of(cycle, "components.schemas.A.x"), 3);
     }
 
     #[test]

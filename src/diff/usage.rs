@@ -3,7 +3,9 @@
 //! The same edit can be harmless in one direction and breaking in the other, so a shared
 //! schema can only be judged once its usage is known.
 
+use crate::diff::keywords;
 use crate::diff::resolve::{component_name, SpecRefs};
+use crate::parser::ParsedSpec;
 use openapiv3::{
     AdditionalProperties, MediaType, OpenAPI, Operation, Parameter, ParameterSchemaOrContent,
     PathItem, ReferenceOr, Schema, SchemaKind, Type,
@@ -19,7 +21,7 @@ pub enum Direction {
 }
 
 impl Direction {
-    fn flip(self) -> Self {
+    pub fn flip(self) -> Self {
         match self {
             Self::Request => Self::Response,
             Self::Response => Self::Request,
@@ -36,15 +38,21 @@ pub struct SchemaUsage {
 impl SchemaUsage {
     /// Collects usage across all given specs, so a schema that switches direction between
     /// versions is checked in both.
-    pub fn collect(specs: &[(&OpenAPI, &SpecRefs<'_>)]) -> Self {
+    pub fn collect(specs: &[(&ParsedSpec, &SpecRefs<'_>)]) -> Self {
         let mut usage = Self::default();
         for (spec, refs) in specs {
             let mut walker = Walker {
-                spec,
+                spec: &spec.spec,
                 refs,
                 used: BTreeSet::new(),
                 pending: Vec::new(),
             };
+            // Webhooks are called by the server, so clients receive the requests.
+            for item in spec.webhooks.values() {
+                if let Ok(item) = refs.path_item(item) {
+                    walker.path_item(item, Direction::Response);
+                }
+            }
             walker.walk();
             usage.used.append(&mut walker.used);
         }
@@ -177,6 +185,9 @@ impl Walker<'_> {
     }
 
     fn schema(&mut self, schema: &Schema, direction: Direction) {
+        for nested in keywords::subschemas(schema) {
+            self.schema_ref(&nested, direction);
+        }
         match &schema.schema_kind {
             SchemaKind::Type(Type::Object(object)) => {
                 for property in object.properties.values() {

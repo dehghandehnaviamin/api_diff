@@ -78,6 +78,11 @@ fn field(kind: Kind, key: &str) -> Option<(Shape, Kind)> {
     })
 }
 
+/// Whether a boolean stands for a schema here. These two keywords have their own meaning for it.
+fn boolean_is_schema(key: &str) -> bool {
+    !matches!(key, "additionalProperties" | "unevaluatedProperties")
+}
+
 /// The direct children of `value` that are part of the specification's structure.
 pub fn children(kind: Kind, value: &mut Value) -> Vec<(Kind, &mut Value)> {
     let mut found = Vec::new();
@@ -86,6 +91,7 @@ pub fn children(kind: Kind, value: &mut Value) -> Vec<(Kind, &mut Value)> {
     };
     for (key, value) in object.iter_mut() {
         match (field(kind, key), value) {
+            (Some((Shape::One, _)), Value::Bool(_)) if !boolean_is_schema(key) => {}
             (Some((Shape::One, kind)), value) => found.push((kind, value)),
             (Some((Shape::List, kind)), Value::Array(items)) => {
                 found.extend(items.iter_mut().map(|item| (kind, item)));

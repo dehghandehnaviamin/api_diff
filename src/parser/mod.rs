@@ -1,13 +1,16 @@
 pub mod link;
 pub mod locate;
+pub mod lower;
 pub mod source;
 pub mod visit;
 
 use crate::errors::{ApiDiffError, Result};
 use crate::utils::detect_format;
+use indexmap::IndexMap;
 use link::{Document, Target};
 use locate::Locator;
-use openapiv3::OpenAPI;
+use openapiv3::{OpenAPI, PathItem, ReferenceOr};
+use serde_json::Value;
 use source::Source;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +22,8 @@ pub struct ParsedSpec {
     pub raw_version: String,
     /// The specification with everything it refers to in `components`.
     pub spec: OpenAPI,
+    /// Requests that the server sends, which only OpenAPI 3.1 has.
+    pub webhooks: IndexMap<String, ReferenceOr<PathItem>>,
     /// The files it was read from, starting with the one that was named.
     pub documents: Vec<Document>,
     /// Schemas that are in `components` only because something refers to them, with the place
@@ -48,7 +53,7 @@ pub fn parse_content(path: &Path, content: &str) -> Result<ParsedSpec> {
     parse(&Source::File(path.to_path_buf()), content)
 }
 
-pub(crate) fn parse_value(path: &Path, content: &str) -> Result<serde_json::Value> {
+pub(crate) fn parse_value(path: &Path, content: &str) -> Result<Value> {
     match detect_format(path) {
         "json" => serde_json::from_str(content).map_err(|e| e.to_string()),
         // JSON is YAML too, so this is also right for names without an extension.
@@ -74,21 +79,25 @@ fn parse(source: &Source, content: &str) -> Result<ParsedSpec> {
         });
     }
 
-    let linked = link::link(source, content, value)?;
-    let spec: OpenAPI = serde_json::from_value(linked.value).map_err(|e| {
-        let hint = if raw_version.starts_with("3.1") {
-            " (OpenAPI 3.1 support is limited: `type` arrays, numeric exclusiveMinimum/\
-             exclusiveMaximum and documents without `paths` cannot be read yet)"
-        } else {
-            ""
-        };
-        ApiDiffError::parse(&path, format!("{e}{hint}"))
-    })?;
+    let mut linked = link::link(source, content, value)?;
+    let has_webhooks = raw_version.starts_with("3.1");
+    if has_webhooks {
+        lower::lower(&mut linked.value);
+    }
+    lower::simplify(&mut linked.value);
+    let webhooks = match linked.value.get_mut("webhooks").map(Value::take) {
+        Some(items) if has_webhooks && !items.is_null() => serde_json::from_value(items)
+            .map_err(|e| ApiDiffError::parse(&path, format!("webhooks: {e}")))?,
+        _ => IndexMap::new(),
+    };
+    let spec: OpenAPI = serde_json::from_value(linked.value)
+        .map_err(|e| ApiDiffError::parse(&path, e.to_string()))?;
 
     Ok(ParsedSpec {
         path,
         raw_version,
         spec,
+        webhooks,
         documents: linked.documents,
         copied_schemas: linked.copied_schemas,
     })

@@ -11,7 +11,7 @@ Professional API compatibility analyzer for OpenAPI specifications
 
 ---
 
-**api_diff** compares two OpenAPI 3.0 specifications (3.1 support is [limited](#openapi-31-support)) and answers the questions backend teams ask every day:
+**api_diff** compares two OpenAPI 3.0 or 3.1 specifications and answers the questions backend teams ask every day:
 
 - Is this API change safe?
 - Will existing clients break?
@@ -26,8 +26,8 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 
 | Capability                  | Description                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------- |
-| **Change detection**        | Endpoints, parameters, bodies, response headers, schemas, auth, servers, tags         |
-| **OpenAPI versions**        | 3.0; 3.1 with [limitations](#openapi-31-support)                                      |
+| **Change detection**        | Endpoints, parameters, bodies, headers, schemas, auth, servers, callbacks, webhooks   |
+| **OpenAPI versions**        | 3.0 and [3.1](#openapi-31-support), also compared with each other                     |
 | **Schema `$ref` handling**  | Deep schema diffing across `$ref`s, also to [other files](#specifications-in-several-files) |
 | **Direction-aware**         | Judges shared schemas by [how they are used](#how-severity-is-decided)                |
 | **Severity classification** | `BREAKING` · `LIKELY BREAKING` · `WARNING` · `SAFE` · `INFORMATION`                   |
@@ -125,7 +125,8 @@ where each shared schema is used, following nested `$ref`s, and reports the most
 
 \* `BREAKING` when the new schema sets `additionalProperties: false`.
 
-A schema that no operation uses is checked in both directions.
+A schema that no operation uses is checked in both directions. In callbacks and webhooks, the server
+sends the request and the client the response, so there the columns are swapped.
 
 
 
@@ -294,12 +295,19 @@ A configuration file that cannot be read, or that has unknown settings, is an er
 
 ## OpenAPI 3.1 support
 
-3.1 documents are read with 3.0 rules, so they work as long as they stay close to 3.0:
+The two versions can be compared with each other. What is only written differently, such as
+`type: [string, "null"]` instead of `nullable: true`, is not a change, so api_diff shows what else
+happened when you move a specification to 3.1.
 
-- **Rejected with an error:** `type` arrays such as `["string", "null"]`, numeric
-  `exclusiveMinimum` / `exclusiveMaximum`, and documents without `paths`.
-- **Ignored, so changes to them are not reported:** `webhooks` and JSON Schema keywords that
-  3.0 does not have, such as `const`, `$defs`, `prefixItems`, and `if` / `then` / `else`.
+What only 3.1 has is compared too:
+
+- Lists of types, `const`, and numeric `exclusiveMinimum` / `exclusiveMaximum`
+- `prefixItems`, `contains`, `patternProperties`, `propertyNames`, `unevaluated*`, `dependent*`,
+  `if` / `then` / `else`, and `$defs`
+- Keywords next to a `$ref`, which 3.0 ignores
+- `webhooks`, judged as data that clients receive, like [callbacks](#how-severity-is-decided)
+
+`$dynamicRef`, `$anchor`, `$id`, and other dialects set with `jsonSchemaDialect` are not resolved.
 
 ## Specifications in several files
 
@@ -359,7 +367,7 @@ open report.html
 
 ## Roadmap
 
-- [ ] OpenAPI 3.1 JSON Schema dialect full support
+- [X] OpenAPI 3.1 JSON Schema keywords and webhooks
 - [X] `$ref` resolution and deep schema diffing
 - [X] Path parameter rename detection
 - [ ] Endpoint rename detection (heuristic)

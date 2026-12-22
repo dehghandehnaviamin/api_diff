@@ -8,7 +8,7 @@ use std::path::PathBuf;
     name = "api_diff",
     version,
     about = "Professional API compatibility analyzer for OpenAPI specifications",
-    long_about = "Compare two OpenAPI 3.0 specifications and detect breaking changes. OpenAPI 3.1 support is limited."
+    long_about = "Compare two OpenAPI 3.0 or 3.1 specifications and detect breaking changes."
 )]
 pub struct Cli {
     /// Old (baseline) specification: a file, or REVISION:PATH to read it from git
