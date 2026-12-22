@@ -1,14 +1,15 @@
 [package]
 name = "api_diff"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
-description = "Professional API compatibility analyzer for OpenAPI specifications"
+description = "OpenAPI diff tool that detects breaking changes between two OpenAPI 3.0 or 3.1 specifications, with HTML, SARIF, and terminal reports"
 license = "MIT"
 repository = "https://github.com/dehghandehnaviamin/api_diff"
-keywords = ["openapi", "api", "diff", "compatibility", "semver"]
+keywords = ["openapi", "diff", "breaking-changes", "api-compatibility", "semver"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
+exclude = ["/assets"]
 
 [[bin]]
 name = "api_diff"

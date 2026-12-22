@@ -141,7 +141,7 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
     .card-value {{ font-size: 2rem; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }}
     .card-sub {{ font-size: .8rem; color: var(--text-muted); margin-top: .35rem; }}
     .score-ring {{
-      width: 80px; height: 80px; border-radius: 50%;
+      width: 80px; height: 80px; border-radius: 50%; flex-shrink: 0;
       background: conic-gradient(var(--accent) calc(var(--score) * 1%), var(--bg-subtle) 0);
       display: flex; align-items: center; justify-content: center;
       position: relative;
