@@ -22,7 +22,7 @@ linux_intel="$(asset api_diff-linux-x64.tar.gz)"
 cat <<RUBY
 # Written by packaging/homebrew.sh on every release. Do not edit.
 class ApiDiff < Formula
-  desc "API compatibility analyzer for OpenAPI specifications"
+  desc "Detect breaking changes between two OpenAPI (3.0 or 3.1) specifications"
   homepage "https://github.com/dehghandehnaviamin/api_diff"
   version "$version"
   license "MIT"

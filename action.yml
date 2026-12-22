@@ -1,5 +1,5 @@
-name: api_diff
-description: Find breaking changes in an OpenAPI specification and report them on the pull request
+name: api_diff - OpenAPI breaking changes
+description: OpenAPI diff for pull requests that finds breaking changes, comments the report, and fails the check
 author: dehghandehnaviamin
 branding:
   icon: git-pull-request

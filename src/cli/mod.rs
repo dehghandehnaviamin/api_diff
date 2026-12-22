@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[command(
     name = "api_diff",
     version,
-    about = "Professional API compatibility analyzer for OpenAPI specifications",
+    about = "Detect breaking changes between two OpenAPI (3.0 or 3.1) specifications",
     long_about = "Compare two OpenAPI 3.0 or 3.1 specifications and detect breaking changes."
 )]
 pub struct Cli {

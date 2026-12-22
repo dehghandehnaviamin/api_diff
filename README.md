@@ -1,17 +1,14 @@
+# api_diff: OpenAPI diff and breaking change detection
 
-
-# ◆ api_diff
-
-Professional API compatibility analyzer for OpenAPI specifications   
+**api_diff** is an OpenAPI diff tool that finds breaking changes between two OpenAPI 3.0 or 3.1
+specifications, on the command line and [on pull requests](#github-actions).
 *Know if your API change is safe — before it ships.*
-
-
 
 [Features](#features) • [Quick Start](#quick-start) • [Reports](#reports) • [CI/CD](#cicd) • [Architecture](#architecture) • [Roadmap](#roadmap)
 
----
+![HTML report of an OpenAPI diff with the compatibility score, risk level, and recommended version](assets/html-report.png)
 
-**api_diff** compares two OpenAPI 3.0 or 3.1 specifications and answers the questions backend teams ask every day:
+It answers the questions backend teams ask every day:
 
 - Is this API change safe?
 - Will existing clients break?
@@ -168,6 +165,8 @@ it uses system fonts.
 
 Keyboard-driven interface inspired by Lazygit and K9s:
 
+![Browsing breaking changes between two OpenAPI specifications in the terminal](assets/terminal-ui.gif)
+
 
 | Key         | Action          |
 | ----------- | --------------- |
@@ -207,8 +206,8 @@ Without `--fail-on`, changes never fail the run. To change the verdict for a sin
 
 ### GitHub Actions
 
-The action compares a specification with the target branch of the pull request, comments the
-result, and fails when there are breaking changes:
+The action detects breaking changes in pull requests: it compares a specification with the target
+branch, comments the result, and fails when there are breaking changes:
 
 ```yaml
 name: API Compatibility
