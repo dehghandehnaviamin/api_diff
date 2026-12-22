@@ -2,28 +2,28 @@
 class ApiDiff < Formula
   desc "Detect breaking changes between two OpenAPI (3.0 or 3.1) specifications"
   homepage "https://github.com/dehghandehnaviamin/api_diff"
-  version "0.2.0"
+  version "0.2.1"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.0/api_diff-macos-arm64.tar.gz"
-      sha256 "4b1e414cd7d5e240b9b7014d20e496ceb81e03b474ae5fff734434ba24279518"
+      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.1/api_diff-macos-arm64.tar.gz"
+      sha256 "021c7c22de7328d1b83c4e1ccbe9399911f6ea0cba837e8d91385d63372dec55"
     end
     on_intel do
-      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.0/api_diff-macos-x64.tar.gz"
-      sha256 "b8280f2cc57b46d09432820d3ef5409e1ae1c4378b8fec0f59c0c4300a3e2f54"
+      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.1/api_diff-macos-x64.tar.gz"
+      sha256 "919ade6fddf245367e2c3e47d013625b7fcd4432981109b3d287c179ebcf5346"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.0/api_diff-linux-arm64.tar.gz"
-      sha256 "725deb37bb4ae089526351369c2f2b1ef80a578380f04830ceeab6afaff3f5cb"
+      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.1/api_diff-linux-arm64.tar.gz"
+      sha256 "5c7e48becdf70aa6ee1223813b3ed9aa84b27c34e86b6fb3e7f5d982230a0fc1"
     end
     on_intel do
-      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.0/api_diff-linux-x64.tar.gz"
-      sha256 "263500a4798d13e8f5b7d81f09e2c602a4133ca82e99545293c6f3b321cab0d3"
+      url "https://github.com/dehghandehnaviamin/api_diff/releases/download/v0.2.1/api_diff-linux-x64.tar.gz"
+      sha256 "dfb96193fc2627657132a855a2439f2b1c6471ef444a8c5026a6e90b4da3080a"
     end
   end
 
