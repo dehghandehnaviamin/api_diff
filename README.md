@@ -52,8 +52,8 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 cargo install api_diff
 ```
 
-Building from source needs Rust 1.88 or newer. From version 0.2.0, there are also ways that do not
-build anything:
+This builds from source and needs Rust 1.88 or newer. There are also ways that do not build
+anything:
 
 ```bash
 cargo binstall api_diff
@@ -207,8 +207,8 @@ Without `--fail-on`, changes never fail the run. To change the verdict for a sin
 
 ### GitHub Actions
 
-The action (from version 0.2.0) compares a specification with the target branch of the pull
-request, comments the result, and fails when there are breaking changes:
+The action compares a specification with the target branch of the pull request, comments the
+result, and fails when there are breaking changes:
 
 ```yaml
 name: API Compatibility
