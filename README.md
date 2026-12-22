@@ -216,6 +216,9 @@ on: [pull_request]
 permissions:
   contents: read
   pull-requests: write # for the comment
+concurrency: # so that an older run cannot overwrite the comment of a newer one
+  group: api-diff-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   api-diff:
     runs-on: ubuntu-latest

@@ -186,7 +186,8 @@ jobs:
         run: |
           args=(--platform 'linux/amd64,linux/arm64')
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
-            args+=(--push -t "$IMAGE:${GITHUB_REF_NAME#v}" -t "$IMAGE:latest")
+            args+=(--push -t "$IMAGE:${GITHUB_REF_NAME#v}")
+            if packaging/is-latest.sh "$GITHUB_REF_NAME"; then args+=(-t "$IMAGE:latest"); fi
             args+=(--label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
           fi
           docker buildx build "${args[@]}" .
@@ -218,6 +219,7 @@ jobs:
       - name: Commit it
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
+          packaging/is-latest.sh "$GITHUB_REF_NAME" || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/api_diff.rb
