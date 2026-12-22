@@ -96,7 +96,7 @@ fn escape_text(text: &str) -> String {
     for c in single_line(text).chars() {
         let special = matches!(
             c,
-            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '|' | '~' | '!' | '&' | '@'
+            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '|' | '~' | '!' | '&'
         );
         // GitHub also turns bare `https://…` and `www.…` into links.
         let starts_link = c == ':' || (c == '.' && previous.eq_ignore_ascii_case(&'w'));
@@ -104,6 +104,11 @@ fn escape_text(text: &str) -> String {
             out.push('\\');
         }
         out.push(c);
+        if c == '@' {
+            // GitHub notifies `@name` even when it is escaped, but not across this space of
+            // no width.
+            out.push('\u{200b}');
+        }
         previous = c;
     }
     out
@@ -152,6 +157,7 @@ mod tests {
             r"Pets \# Approved \[ok\](https\://x.example) \<b\> www\.x.example"
         );
         assert_eq!(escape_text("Pet Store v1.2.0"), "Pet Store v1.2.0");
+        assert_eq!(escape_text("by @someone"), "by @\u{200b}someone");
     }
 
     #[test]

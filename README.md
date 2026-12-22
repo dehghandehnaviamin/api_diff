@@ -36,7 +36,7 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 | **Reports**                 | Console, JSON, Markdown, HTML, SARIF, CSV                                             |
 | **Terminal UI**             | ratatui-powered interface with search, filters, diff viewer, vim keys                 |
 | **HTML dashboard**          | Dark/light themes, charts, side-by-side diffs, search & filters                       |
-| **CI/CD ready**             | Exit codes, git revisions, SARIF, GitHub Actions / GitLab / Azure DevOps examples     |
+| **CI/CD ready**             | GitHub Action, exit codes, git revisions, SARIF, GitLab / Azure DevOps examples        |
 | **Configuration**           | `api_diff.toml` for ignore rules and severity overrides                               |
 
 
@@ -50,13 +50,26 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 
 ```bash
 cargo install api_diff
-# or
-git clone https://github.com/dehghandehnaviamin/api_diff.git && cd api_diff && cargo install --path .
+```
+
+Building from source needs Rust 1.88 or newer. From version 0.2.0, there are also ways that do not
+build anything:
+
+```bash
+cargo binstall api_diff
+```
+
+```bash
+brew tap dehghandehnaviamin/api_diff https://github.com/dehghandehnaviamin/api_diff
+brew install dehghandehnaviamin/api_diff/api_diff
+```
+
+```bash
+docker run --rm -v "$PWD:/work" ghcr.io/dehghandehnaviamin/api_diff old.yaml new.yaml
 ```
 
 Prebuilt binaries for Linux, macOS, and Windows are on the
-[releases page](https://github.com/dehghandehnaviamin/api_diff/releases). Building from
-source needs Rust 1.88 or newer.
+[releases page](https://github.com/dehghandehnaviamin/api_diff/releases).
 
 
 
@@ -193,26 +206,50 @@ Without `--fail-on`, changes never fail the run. To change the verdict for a sin
 
 ### GitHub Actions
 
+The action (from version 0.2.0) compares a specification with the target branch of the pull
+request, comments the result, and fails when there are breaking changes:
+
 ```yaml
 name: API Compatibility
 on: [pull_request]
+permissions:
+  contents: read
+  pull-requests: write # for the comment
+concurrency: # so that an older run cannot overwrite the comment of a newer one
+  group: api-diff-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   api-diff:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dehghandehnaviamin/api_diff@v0.2.0
         with:
-          fetch-depth: 0
-      - name: Install api_diff
-        run: cargo install api_diff --locked
-      - name: Compare with the target branch
-        run: |
-          api_diff "origin/$GITHUB_BASE_REF:openapi.yaml" openapi.yaml \
-            --markdown "$GITHUB_STEP_SUMMARY" \
-            --sarif api_diff.sarif \
-            --fail-on breaking
-      # Optional: show the changes on the lines of the specification. The job needs the
-      # `security-events: write` permission.
+          spec: openapi.yaml
+```
+
+| Input          | Default                         | Meaning                                                             |
+| -------------- | ------------------------------- | ------------------------------------------------------------------- |
+| `spec`         | required                        | Path of the specification                                           |
+| `old`          | `spec` on the target branch     | What to compare with: a file, or `REVISION:PATH`                    |
+| `fail-on`      | `breaking`                      | `breaking`, `likely-breaking`, `warning`, or `none`                 |
+| `config`       | `api_diff.toml`, if it exists   | Path of the configuration file                                      |
+| `comment`      | `true`                          | Keep one comment on the pull request up to date                     |
+| `sarif`        |                                 | Also write a SARIF report to this path                              |
+| `version`      | the version of the action       | Release to use, or `installed` for the `api_diff` on the `PATH`     |
+| `github-token` | the token of the job            | Token for the comment                                               |
+
+Its outputs are `score`, `version-bump` and `breaking`. The full report is also on the summary page
+of the run, which is where to find it for pull requests from forks: their token cannot comment.
+
+To show changes on the lines of the specification, upload the SARIF report. This needs the
+`security-events: write` permission:
+
+```yaml
+      - uses: dehghandehnaviamin/api_diff@v0.2.0
+        with:
+          spec: openapi.yaml
+          sarif: api_diff.sarif
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
@@ -220,8 +257,7 @@ jobs:
           category: api_diff
 ```
 
-The report appears on the run's summary page, also when the check fails. Examples for GitLab,
-Azure DevOps, and Jenkins are in [examples/ci/](examples/ci/).
+Examples for GitLab, Azure DevOps, and Jenkins are in [examples/ci/](examples/ci/).
 
 SARIF results point at the line in the new specification, or at the closest parent when
 something was removed. Run `api_diff` from the root of the repository so that the file names
@@ -321,7 +357,7 @@ open report.html
 - [X] `$ref` resolution and deep schema diffing
 - [X] Path parameter rename detection
 - [ ] Endpoint rename detection (heuristic)
-- [ ] GitHub PR comment integration
+- [X] GitHub Action with pull request comments
 - [ ] WASM playground
 - [ ] VS Code extension
 
