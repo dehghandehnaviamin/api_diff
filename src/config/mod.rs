@@ -1,5 +1,5 @@
-use crate::cli::ThemeArg;
 use crate::diff::Severity;
+use crate::theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -30,7 +30,7 @@ pub struct IgnoreRule {
 pub struct ThemeConfig {
     /// Theme of the HTML report when `--theme` is not given.
     #[serde(default)]
-    pub default: ThemeArg,
+    pub default: Theme,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

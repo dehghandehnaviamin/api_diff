@@ -1,4 +1,24 @@
 use crate::diff::Severity;
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+
+/// Theme of the HTML report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Theme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct SeverityStyle {

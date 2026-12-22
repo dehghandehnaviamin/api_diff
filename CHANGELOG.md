@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LIKELY BREAKING` changes recommend a MAJOR version instead of a MINOR one
 - An `api_diff.toml` that is invalid or has unknown settings is an error; it used to be ignored
   without notice when found in the working directory
+- Rust API: `Config::discover` returns a `Result`, and the theme in `ThemeConfig` and
+  `OutputOptions` is a `theme::Theme`
 
 ### Fixed
 

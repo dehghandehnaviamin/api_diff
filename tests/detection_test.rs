@@ -509,6 +509,7 @@ fn renaming_a_path_parameter_keeps_the_endpoint() {
     assert_eq!(report.changes.len(), 1, "{:?}", report.changes);
     assert_eq!(report.changes[0].kind, ChangeKind::Renamed);
     assert_eq!(report.changes[0].severity, Severity::Information);
+    assert_eq!(report.statistics.endpoints_modified, 1);
 
     // Other changes to the renamed endpoint are still found.
     let retyped = spec(
@@ -528,6 +529,7 @@ fn ambiguous_path_parameter_renames_are_not_guessed() {
     let report = compare(&old, &new);
     assert_eq!(report.compatibility.breaking_count, 2);
     assert_eq!(report.statistics.endpoints_added, 1);
+    assert_eq!(report.changes.len(), 3, "{:?}", report.changes);
 }
 
 fn with_config(config: &str) -> DiffReport {
@@ -560,8 +562,10 @@ fn likely_breaking_changes_can_be_treated_as_breaking() {
     let overridden = format!("{rule}[severity_overrides]\nservers = \"LIKELY_BREAKING\"\n");
     assert_eq!(with_config(&overridden).compatibility.breaking_count, 0);
 
-    let ignored = format!("{rule}[[ignore]]\npath = \"servers\"\nseverity = \"LIKELY_BREAKING\"\n");
-    let ignored = with_config(&ignored);
-    assert_eq!(ignored.compatibility.breaking_count, 0);
-    assert_eq!(ignored.compatibility.score, 100);
+    for severity in ["LIKELY_BREAKING", "BREAKING"] {
+        let ignore = format!("[[ignore]]\npath = \"servers\"\nseverity = \"{severity}\"\n");
+        let ignored = with_config(&format!("{rule}{ignore}"));
+        assert_eq!(ignored.compatibility.breaking_count, 0, "{severity}");
+        assert_eq!(ignored.compatibility.score, 100, "{severity}");
+    }
 }

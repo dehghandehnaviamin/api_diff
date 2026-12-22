@@ -25,40 +25,37 @@ fn write(dir: &Path, name: &str, content: &str) {
     std::fs::write(dir.join(name), content).expect("write");
 }
 
-/// Two specs whose only change is `LIKELY BREAKING`.
-fn write_server_specs(dir: &Path) {
-    for (name, url) in [
-        ("a.yaml", "https://a.example"),
-        ("b.yaml", "https://b.example"),
-    ] {
-        write(
-            dir,
-            name,
-            &format!(
-                "openapi: 3.0.3\ninfo: {{title: T, version: '1'}}\nservers: [{{url: '{url}'}}]\npaths: {{}}\n"
-            ),
-        );
-    }
-}
+const LIKELY_BREAKING: [&str; 2] = [
+    "servers: [{url: 'https://a.example'}]\npaths: {}\n",
+    "servers: [{url: 'https://b.example'}]\npaths: {}\n",
+];
+const WARNING: [&str; 2] = [
+    "paths: {/a: {get: {responses: {}}}}\n",
+    "paths: {/a: {get: {deprecated: true, responses: {}}}}\n",
+];
 
 #[test]
 fn fail_on_sets_the_severity_that_fails_the_run() {
     let dir = tempfile::tempdir().expect("tempdir");
-    write_server_specs(dir.path());
-    let code = |args: &[&str]| {
-        let args: Vec<_> = ["a.yaml", "b.yaml", "-q"]
-            .iter()
-            .chain(args)
-            .copied()
-            .collect();
+    let code = |specs: [&str; 2], args: &[&str]| {
+        for (name, body) in ["a.yaml", "b.yaml"].into_iter().zip(specs) {
+            let head = "openapi: 3.0.3\ninfo: {title: T, version: '1'}\n";
+            write(dir.path(), name, &format!("{head}{body}"));
+        }
+        let args = [&["a.yaml", "b.yaml", "-q"], args].concat();
         run(dir.path(), &args).status.code()
     };
-    assert_eq!(code(&[]), Some(0));
-    assert_eq!(code(&["--fail-on-breaking"]), Some(0));
-    assert_eq!(code(&["--fail-on", "breaking"]), Some(0));
-    assert_eq!(code(&["--fail-on", "likely-breaking"]), Some(1));
-    assert_eq!(code(&["--fail-on", "warning"]), Some(1));
-    assert_eq!(code(&["--fail-on", "nonsense"]), Some(2));
+    assert_eq!(code(LIKELY_BREAKING, &[]), Some(0));
+    assert_eq!(code(LIKELY_BREAKING, &["--fail-on-breaking"]), Some(0));
+    assert_eq!(code(LIKELY_BREAKING, &["--fail-on", "breaking"]), Some(0));
+    assert_eq!(
+        code(LIKELY_BREAKING, &["--fail-on", "likely-breaking"]),
+        Some(1)
+    );
+    assert_eq!(code(LIKELY_BREAKING, &["--fail-on", "warning"]), Some(1));
+    assert_eq!(code(WARNING, &["--fail-on", "likely-breaking"]), Some(0));
+    assert_eq!(code(WARNING, &["--fail-on", "warning"]), Some(1));
+    assert_eq!(code(WARNING, &["--fail-on", "nonsense"]), Some(2));
 }
 
 #[test]
@@ -68,6 +65,9 @@ fn broken_configuration_is_an_error() {
         "[[ignore]\n",
         "[severity_override]\nservers = \"WARNING\"\n",
         "[theme]\ndefault = \"blue\"\n",
+        "[theme]\ndefualt = \"dark\"\n",
+        "[rules]\ntreat_likely_breaking = true\n",
+        "[[ignore]]\npath = \"a\"\nlevel = \"WARNING\"\n",
     ] {
         write(dir.path(), "api_diff.toml", content);
         let output = run(dir.path(), &[OLD, NEW, "-q"]);

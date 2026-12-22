@@ -9,14 +9,20 @@ pub fn apply_rules(changes: &mut [Change], config: &crate::config::Config) {
         if let Some(severity) = override_severity {
             change.severity = severity;
         }
-        if config.should_ignore(&change.path, change.severity) {
-            change.severity = Severity::Information;
-            change.tags.push("ignored".into());
-        } else if config.rules.treat_likely_breaking_as_breaking
+        let detected = change.severity;
+        if config.rules.treat_likely_breaking_as_breaking
             && override_severity.is_none()
-            && change.severity == Severity::LikelyBreaking
+            && detected == Severity::LikelyBreaking
         {
             change.severity = Severity::Breaking;
+        }
+        // An ignore rule can name either the detected severity or the one it was raised to.
+        if [detected, change.severity]
+            .into_iter()
+            .any(|severity| config.should_ignore(&change.path, severity))
+        {
+            change.severity = Severity::Information;
+            change.tags.push("ignored".into());
         }
     }
 }

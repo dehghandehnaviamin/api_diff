@@ -146,9 +146,10 @@ pub fn compute_statistics(changes: &[Change]) -> DiffStatistics {
         match (change.category, change.kind) {
             (ChangeCategory::Endpoint, ChangeKind::Added) => endpoints_added += 1,
             (ChangeCategory::Endpoint, ChangeKind::Removed) => endpoints_removed += 1,
-            (ChangeCategory::Endpoint, ChangeKind::Modified | ChangeKind::Deprecated) => {
-                endpoints_modified += 1
-            }
+            (
+                ChangeCategory::Endpoint,
+                ChangeKind::Modified | ChangeKind::Deprecated | ChangeKind::Renamed,
+            ) => endpoints_modified += 1,
             (ChangeCategory::Schema, _) => schemas_changed += 1,
             (ChangeCategory::Authentication | ChangeCategory::SecurityScheme, _) => {
                 auth_changes += 1

@@ -1,6 +1,6 @@
 use crate::diff::Severity;
+use crate::theme::Theme;
 use clap::{Parser, ValueEnum};
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -56,24 +56,7 @@ pub struct OutputOptions {
 
     /// Theme of the HTML report (default: `theme.default` from the configuration, or dark)
     #[arg(long)]
-    pub theme: Option<ThemeArg>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemeArg {
-    #[default]
-    Dark,
-    Light,
-}
-
-impl ThemeArg {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Dark => "dark",
-            Self::Light => "light",
-        }
-    }
+    pub theme: Option<Theme>,
 }
 
 /// The least severe kind of change that fails the run.
