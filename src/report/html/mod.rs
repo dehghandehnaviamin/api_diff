@@ -267,8 +267,6 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
       <a class="nav-link" href="#timeline">Timeline</a>
       <div class="nav-section">Changes</div>
       <a class="nav-link" href="#breaking">Breaking</a>
-      <a class="nav-link" href="#warnings">Warnings</a>
-      <a class="nav-link" href="#added">Added</a>
       <a class="nav-link" href="#all">All Changes</a>
     </aside>
     <div class="main">
@@ -338,7 +336,7 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
             <div class="filters" data-filter-group="severity">
               <button class="chip active" data-filter="all">All</button>
               <button class="chip" data-filter="BREAKING">Breaking</button>
-              <button class="chip" data-filter="LIKELY BREAKING">Likely</button>
+              <button class="chip" data-filter="LIKELY_BREAKING">Likely</button>
               <button class="chip" data-filter="WARNING">Warnings</button>
             </div>
           </div>
@@ -349,11 +347,12 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
             <h2 class="section-title">All Changes</h2>
             <div class="filters" data-filter-group="category">
               <button class="chip active" data-cat="all">All</button>
-              <button class="chip" data-cat="endpoint">Endpoints</button>
+              <button class="chip" data-cat="endpoint method">Endpoints</button>
               <button class="chip" data-cat="schema">Schemas</button>
-              <button class="chip" data-cat="authentication">Auth</button>
-              <button class="chip" data-cat="request">Requests</button>
-              <button class="chip" data-cat="response">Responses</button>
+              <button class="chip" data-cat="authentication security_scheme">Auth</button>
+              <button class="chip" data-cat="request_body parameter">Requests</button>
+              <button class="chip" data-cat="response header">Responses</button>
+              <button class="chip" data-cat="server tag component example cookie other">Other</button>
             </div>
           </div>
           <div class="change-list" id="change-list-all"></div>
@@ -366,17 +365,18 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
     const STATS = {stats_json};
     const REPORT = {report_json};
 
+    const severityLabel = (s) => s.replace('_', ' ');
     const severityBadge = (s) => {{
-      const map = {{ 'BREAKING':'breaking', 'LIKELY BREAKING':'likely-breaking', 'WARNING':'warning', 'SAFE':'safe', 'INFORMATION':'information' }};
+      const map = {{ 'BREAKING':'breaking', 'LIKELY_BREAKING':'likely-breaking', 'WARNING':'warning', 'SAFE':'safe', 'INFORMATION':'information' }};
       return map[s] || 'information';
     }};
 
     function renderChange(c, i) {{
       const oldVal = c.old_value ? `<div class="diff-panel diff-old">${{esc(c.old_value)}}</div>` : '<div class="diff-panel diff-old" style="opacity:.5">—</div>';
       const newVal = c.new_value ? `<div class="diff-panel diff-new">${{esc(c.new_value)}}</div>` : '<div class="diff-panel diff-new" style="opacity:.5">—</div>';
-      return `<article class="change-item" data-severity="${{c.severity}}" data-category="${{c.category}}" data-search="${{esc(c.path + ' ' + c.title + ' ' + c.reason).toLowerCase()}}" style="animation-delay:${{i*30}}ms">
+      return `<article class="change-item" data-severity="${{c.severity}}" data-category="${{c.category}}" data-search="${{esc(severityLabel(c.severity) + ' ' + c.path + ' ' + c.title + ' ' + c.reason).toLowerCase()}}" style="animation-delay:${{i*30}}ms">
         <div class="change-header" onclick="this.parentElement.classList.toggle('expanded')">
-          <span class="badge badge-${{severityBadge(c.severity)}}">${{c.severity}}</span>
+          <span class="badge badge-${{severityBadge(c.severity)}}">${{severityLabel(c.severity)}}</span>
           <div style="flex:1;min-width:0">
             <div class="change-title">${{esc(c.title)}}</div>
             <div class="change-path">${{esc(c.path)}}</div>
@@ -400,15 +400,15 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
     const listAll = document.getElementById('change-list-all');
     CHANGES.forEach((c,i) => {{
       listAll.insertAdjacentHTML('beforeend', renderChange(c,i));
-      if (['BREAKING','LIKELY BREAKING','WARNING'].includes(c.severity))
+      if (['BREAKING','LIKELY_BREAKING','WARNING'].includes(c.severity))
         list.insertAdjacentHTML('beforeend', renderChange(c,i));
     }});
 
     const chart = document.getElementById('severity-chart');
-    const colors = {{ 'BREAKING':'#ff6b6b', 'LIKELY BREAKING':'#ffa94d', 'WARNING':'#ffd43b', 'SAFE':'#51cf66', 'INFORMATION':'#74c0fc' }};
+    const colors = {{ 'BREAKING':'#ff6b6b', 'LIKELY_BREAKING':'#ffa94d', 'WARNING':'#ffd43b', 'SAFE':'#51cf66', 'INFORMATION':'#74c0fc' }};
     const maxCount = Math.max(...Object.values(STATS.by_severity || {{}}), 1);
     for (const [sev, count] of Object.entries(STATS.by_severity || {{}})) {{
-      chart.insertAdjacentHTML('beforeend', `<div class="bar-row"><span class="bar-label">${{sev}}</span><div class="bar-track"><div class="bar-fill" style="width:${{(count/maxCount)*100}}%;background:${{colors[sev]||'#999'}}"></div></div><span class="bar-count">${{count}}</span></div>`);
+      chart.insertAdjacentHTML('beforeend', `<div class="bar-row"><span class="bar-label">${{severityLabel(sev)}}</span><div class="bar-track"><div class="bar-fill" style="width:${{(count/maxCount)*100}}%;background:${{colors[sev]||'#999'}}"></div></div><span class="bar-count">${{count}}</span></div>`);
     }}
 
     const tl = document.getElementById('timeline-list');
@@ -416,12 +416,20 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
       tl.insertAdjacentHTML('beforeend', `<div class="timeline-item" style="animation-delay:${{i*50}}ms"><strong>${{esc(c.title)}}</strong><div style="font-size:.8rem;color:var(--text-muted)">${{esc(c.path)}}</div></div>`);
     }});
 
-    document.getElementById('search').addEventListener('input', (e) => {{
-      const q = e.target.value.toLowerCase();
-      document.querySelectorAll('.change-item').forEach(el => {{
-        el.classList.toggle('hidden', q && !el.dataset.search.includes(q));
+    // Search applies to both lists; each group of chips applies to the list in its section.
+    function applyFilters() {{
+      const q = document.getElementById('search').value.trim().toLowerCase();
+      const severity = document.querySelector('[data-filter].active').dataset.filter;
+      const categories = document.querySelector('[data-cat].active').dataset.cat.split(' ');
+      const matches = (el) => el.dataset.search.includes(q);
+      list.querySelectorAll('.change-item').forEach(el => {{
+        el.classList.toggle('hidden', !matches(el) || (severity !== 'all' && el.dataset.severity !== severity));
       }});
-    }});
+      listAll.querySelectorAll('.change-item').forEach(el => {{
+        el.classList.toggle('hidden', !matches(el) || (categories[0] !== 'all' && !categories.includes(el.dataset.category)));
+      }});
+    }}
+    document.getElementById('search').addEventListener('input', applyFilters);
 
     document.addEventListener('keydown', (e) => {{
       if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {{ e.preventDefault(); document.getElementById('search').focus(); }}
@@ -444,10 +452,7 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
       chip.onclick = () => {{
         chip.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
         chip.classList.add('active');
-        const f = chip.dataset.filter;
-        document.querySelectorAll('#change-list .change-item').forEach(el => {{
-          el.classList.toggle('hidden', f !== 'all' && el.dataset.severity !== f);
-        }});
+        applyFilters();
       }};
     }});
   </script>
