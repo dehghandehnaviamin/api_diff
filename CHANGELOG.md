@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
+### Fixed
+
+- The GitHub Action can install api_diff on Windows runners
+
 ## [0.2.0] - 2026-12-22
 
 First published release. Version 0.1.0 was prepared but never published, so everything is listed
@@ -45,5 +51,6 @@ here.
 - `$dynamicRef`, `$anchor`, `$id`, and dialects set with `jsonSchemaDialect` are not resolved
 - `$ref`s to URLs are not downloaded
 
-[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/dehghandehnaviamin/api_diff/releases/tag/v0.2.0

@@ -75,6 +75,30 @@ jobs:
           bash -n action/*.sh packaging/*.sh
           shellcheck action/*.sh packaging/*.sh
 
+  action-install:
+    name: Install action (${{ matrix.os }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare with the latest release
+        id: compare
+        uses: ./
+        with:
+          old: examples/specs/petstore-v1.yaml
+          spec: examples/specs/petstore-v2.yaml
+          fail-on: none
+          comment: false
+      - name: Check the result
+        shell: bash
+        env:
+          BUMP: ${{ steps.compare.outputs.version-bump }}
+        run: test "$BUMP" = MAJOR
+
   msrv:
     name: Minimum Rust version
     runs-on: ubuntu-latest

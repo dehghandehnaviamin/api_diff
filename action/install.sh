@@ -43,7 +43,8 @@ fi
 binary=api_diff
 case "$asset" in
   *.zip)
-    unzip -qo "$asset"
+    # Bash on the Windows runners has no unzip, but the tar that is part of Windows reads zip files.
+    "$SYSTEMROOT/System32/tar.exe" -xf "$asset"
     binary=api_diff.exe
     ;;
   *) tar xzf "$asset" ;;
