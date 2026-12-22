@@ -1294,7 +1294,10 @@ fn compare_schemas(
     let old_keys: BTreeSet<_> = old_schemas.keys().cloned().collect();
     let new_keys: BTreeSet<_> = new_schemas.keys().cloned().collect();
 
-    for removed in old_keys.difference(&new_keys) {
+    // Copied schemas are not declared under these names. Whatever refers to one is compared
+    // with what it refers to now, so only their contents matter here.
+    let removed = old_keys.difference(&new_keys);
+    for removed in removed.filter(|name| !old.copied_schemas.contains_key(*name)) {
         push(make_change(
             Severity::Breaking,
             ChangeCategory::Schema,
@@ -1310,7 +1313,8 @@ fn compare_schemas(
         ));
     }
 
-    for added in new_keys.difference(&old_keys) {
+    let added = new_keys.difference(&old_keys);
+    for added in added.filter(|name| !new.copied_schemas.contains_key(*name)) {
         push(make_change(
             Severity::Safe,
             ChangeCategory::Schema,

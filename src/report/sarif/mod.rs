@@ -31,7 +31,7 @@ pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
                 "ruleId": id,
                 "level": level(change.severity),
                 "message": { "text": message(change) },
-                "locations": [location(change, new, locator.as_ref())],
+                "locations": [location(change, &locator)],
                 // Lines move when a file is edited, so results are matched by what changed.
                 "partialFingerprints": {
                     "apiDiff/v1": json!([
@@ -114,14 +114,16 @@ fn message(change: &Change) -> String {
     )
 }
 
-fn location(change: &Change, new: &ParsedSpec, locator: Option<&Locator>) -> Value {
+fn location(change: &Change, locator: &Locator<'_>) -> Value {
     let mut location = json!({
         "logicalLocations": [{ "fullyQualifiedName": change.path }],
     });
-    location["physicalLocation"] = json!({
-        "artifactLocation": { "uri": file_uri(&new.file) },
-        "region": { "startLine": locator.map_or(1, |locator| locator.line(change)) },
-    });
+    if let Some(place) = locator.locate(change) {
+        location["physicalLocation"] = json!({
+            "artifactLocation": { "uri": file_uri(place.file) },
+            "region": { "startLine": place.line },
+        });
+    }
     location
 }
 

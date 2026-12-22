@@ -284,7 +284,7 @@ pub(crate) fn unverifiable_reference(
         Some(old),
         Some(new),
         "The change may be incompatible; its contents were not compared.",
-        "Bundle external references into one file so they can be compared.",
+        "Make sure the target exists. Remote files have to be downloaded first.",
         vec!["reference".into()],
     )
 }

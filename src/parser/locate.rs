@@ -1,8 +1,11 @@
 //! Finds the line of a specification that a reported change is about.
 
 use crate::diff::Change;
+use crate::parser::link::{Document, Target};
+use crate::parser::source::Source;
 use crate::utils::normalize_path;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::rc::Rc;
 use yaml_rust2::parser::{Event, Parser};
 
@@ -53,73 +56,117 @@ impl Node {
     }
 }
 
-/// Line numbers of a specification.
+/// Line numbers of a specification and the files it refers to.
 #[derive(Debug, Clone)]
-pub struct Locator {
-    root: Rc<Node>,
+pub struct Locator<'s> {
+    /// Files that could not be read as YAML are left out, but never the first one.
+    files: Vec<(&'s Source, Rc<Node>)>,
+    copied_schemas: &'s BTreeMap<String, Target>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location<'s> {
+    pub file: &'s Path,
+    /// Counted from 1.
+    pub line: usize,
 }
 
 /// A position while following a change path: the innermost known node and its line.
 #[derive(Clone, Copy)]
 struct Cursor<'a> {
+    file: &'a Source,
     node: &'a Node,
     line: usize,
 }
 
-impl Locator {
-    pub fn new(content: &str) -> Option<Self> {
-        let root = build(content)?;
-        Some(Self { root })
+impl<'a> Cursor<'a> {
+    fn to(self, node: &'a Node, line: usize) -> Self {
+        Self { node, line, ..self }
     }
 
-    /// The 1-based line of a change. Something that is not in the document, such as a removed
+    /// Moves to an item of a list, which starts on the line of its first field.
+    fn to_item(self, node: &'a Node) -> Self {
+        self.to(node, node.line)
+    }
+}
+
+impl<'s> Locator<'s> {
+    pub fn new(documents: &'s [Document], copied_schemas: &'s BTreeMap<String, Target>) -> Self {
+        let empty = || {
+            Rc::new(Node {
+                line: 1,
+                content: Content::Scalar(String::new()),
+            })
+        };
+        let mut files = Vec::new();
+        for (index, document) in documents.iter().enumerate() {
+            match build(&document.content) {
+                Some(node) => files.push((&document.source, node)),
+                None if index == 0 => files.push((&document.source, empty())),
+                None => {}
+            }
+        }
+        Self {
+            files,
+            copied_schemas,
+        }
+    }
+
+    /// Where a change is. Something that is not in the specification, such as a removed
     /// property, is placed at the closest parent that is.
-    pub fn line(&self, change: &Change) -> usize {
-        if change.path == "servers" {
+    pub fn locate(&self, change: &Change) -> Option<Location<'_>> {
+        let root = self.root()?;
+        let cursor = if change.path == "servers" {
             // Servers have no names, so the path does not say which one it is.
-            let servers = self.enter(self.root(), "servers");
-            let is_changed = |server: &Node| {
+            self.item(self.enter(root, "servers"), |server| {
                 let url = server.text_at("url");
                 url.is_some() && url == change.new_value.as_deref()
-            };
-            return self.item(servers, is_changed).line;
-        }
-        self.line_of(&change.path)
+            })
+        } else {
+            self.find(root, &change.path)
+        };
+        Some(Location {
+            file: cursor.file.path(),
+            line: cursor.line,
+        })
     }
 
-    fn root(&self) -> Cursor<'_> {
-        Cursor {
-            node: &self.root,
-            line: self.root.line,
-        }
+    fn root(&self) -> Option<Cursor<'_>> {
+        self.files.first().map(|(source, node)| Cursor {
+            file: source,
+            node,
+            line: node.line,
+        })
     }
 
-    fn line_of(&self, path: &str) -> usize {
-        let root = self.root();
+    fn find<'a>(&'a self, root: Cursor<'a>, path: &str) -> Cursor<'a> {
         if path.starts_with('/') {
-            return self.endpoint(root, path).line;
+            return self.endpoint(root, path);
         }
         if let Some(rest) = path.strip_prefix("components.schemas.") {
+            let copied = self
+                .copied_schemas
+                .iter()
+                .filter_map(|(name, target)| Some((target, after_key(rest, name, &['.'])?)))
+                .min_by_key(|(_, rest)| rest.len())
+                .and_then(|(target, rest)| Some((self.target(target)?, rest)));
             let schemas = self.enter(self.enter(root, "components"), "schemas");
-            return match longest_key(schemas.node, rest, &['.']) {
-                Some((schema, rest)) => self.schema(schema, rest).line,
-                None => schemas.line,
+            return match copied.or_else(|| longest_key(schemas, rest, &['.'])) {
+                Some((schema, rest)) => self.schema(schema, rest),
+                None => schemas,
             };
         }
         if let Some(name) = path.strip_prefix("components.securitySchemes.") {
             let schemes = self.enter(self.enter(root, "components"), "securitySchemes");
-            return self.enter(schemes, name).line;
+            return self.enter(schemes, name);
         }
         if let Some(name) = path.strip_prefix("tags.") {
-            return self
-                .item(self.enter(root, "tags"), |tag| {
-                    tag.text_at("name") == Some(name)
-                })
-                .line;
+            return self.item(self.enter(root, "tags"), |tag| {
+                tag.text_at("name") == Some(name)
+            });
         }
         path.split('.')
             .fold(root, |cursor, key| self.enter(cursor, key))
-            .line
     }
 
     fn endpoint<'a>(&'a self, root: Cursor<'a>, path: &str) -> Cursor<'a> {
@@ -135,7 +182,7 @@ impl Locator {
             .entries()
             .iter()
             .find(|(key, _, _)| normalize_path(key) == path)
-            .map(|(_, line, node)| self.follow(Cursor { node, line: *line }))
+            .map(|(_, line, node)| self.follow(paths.to(node, *line)))
         else {
             return paths;
         };
@@ -155,13 +202,13 @@ impl Locator {
         }
         if let Some(rest) = rest.strip_prefix("response ") {
             let responses = self.enter(operation, "responses");
-            let Some((response, rest)) = longest_key(responses.node, rest, &['.', ' ']) else {
+            let Some((response, rest)) = longest_key(responses, rest, &['.', ' ']) else {
                 return responses;
             };
             let response = self.follow(response);
             if let Some(rest) = rest.strip_prefix(" header ") {
                 let headers = self.enter(response, "headers");
-                return match longest_key(headers.node, rest, &['.', ' ']) {
+                return match longest_key(headers, rest, &['.', ' ']) {
                     Some((header, rest)) => self.typed(header, rest),
                     None => headers,
                 };
@@ -176,12 +223,7 @@ impl Locator {
         let (location, rest) = rest.split_once('.')?;
         let items = parameters.node.items().iter();
         items
-            .map(|node| {
-                self.follow(Cursor {
-                    node,
-                    line: node.line,
-                })
-            })
+            .map(|node| self.follow(parameters.to_item(node)))
             .filter(|p| p.node.text_at("in") == Some(location))
             .filter_map(|p| {
                 let name = p.node.text_at("name")?;
@@ -212,7 +254,7 @@ impl Locator {
             return owner;
         };
         let content = self.enter(owner, "content");
-        match longest_key(content.node, rest, &['.']) {
+        match longest_key(content, rest, &['.']) {
             Some((media, "")) => media,
             Some((media, rest)) => self.schema(self.enter(media, "schema"), rest),
             None => content,
@@ -228,7 +270,7 @@ impl Locator {
             let property = schema
                 .node
                 .get("properties")
-                .and_then(|properties| longest_key(properties, path, &['.']));
+                .and_then(|properties| longest_key(schema.to_item(properties), path, &['.']));
             if let Some((next, after)) = property {
                 (cursor, rest) = (next, after);
                 continue;
@@ -241,18 +283,12 @@ impl Locator {
             };
             let next = self.enter(schema, key);
             if std::ptr::eq(next.node, schema.node) {
-                // Not in this document. Keep the line of the reference that led here.
-                return Cursor {
-                    line: cursor.line,
-                    ..schema
-                };
+                // Not there. Stay at the reference that led here, if there was one.
+                return cursor;
             }
             cursor = index
                 .and_then(|index| next.node.items().get(index))
-                .map_or(next, |node| Cursor {
-                    node,
-                    line: node.line,
-                });
+                .map_or(next, |node| next.to_item(node));
             rest = after;
         }
         cursor
@@ -263,55 +299,52 @@ impl Locator {
         let mut entries = cursor.node.entries().iter();
         entries
             .find(|(k, _, _)| k == key)
-            .map_or(cursor, |(_, line, node)| Cursor { node, line: *line })
+            .map_or(cursor, |(_, line, node)| cursor.to(node, *line))
     }
 
     fn item<'a>(&'a self, list: Cursor<'a>, matches: impl Fn(&Node) -> bool) -> Cursor<'a> {
         let mut items = list.node.items().iter();
         items
             .find(|node| matches(node))
-            .map_or(list, |node| Cursor {
-                node,
-                line: node.line,
-            })
+            .map_or(list, |node| list.to_item(node))
     }
 
-    /// Moves to the target of a `$ref` within the document. Anything else stays put.
+    /// Moves to the target of a `$ref`. Anything else stays put.
     fn follow<'a>(&'a self, start: Cursor<'a>) -> Cursor<'a> {
         let mut cursor = start;
         let mut seen = Vec::new();
-        while let Some(pointer) = cursor
-            .node
-            .text_at("$ref")
-            .and_then(|r| r.strip_prefix("#/"))
-        {
-            if seen.contains(&pointer) {
+        while let Some(reference) = cursor.node.text_at("$ref") {
+            let Some(target) = Target::parse(cursor.file, reference) else {
+                break;
+            };
+            if seen.contains(&target) {
                 return start;
             }
-            seen.push(pointer);
-            match self.at(pointer) {
-                Some(target) => cursor = target,
+            match self.target(&target) {
+                Some(next) => cursor = next,
                 None => break,
             }
+            seen.push(target);
         }
         cursor
     }
 
-    /// The target of a JSON Pointer, given without its leading slash.
-    fn at(&self, pointer: &str) -> Option<Cursor<'_>> {
-        let mut cursor = self.root();
-        for token in pointer.split('/') {
-            let key = crate::diff::resolve::decode_pointer_token(token);
+    fn target(&self, target: &Target) -> Option<Cursor<'_>> {
+        let (file, node) = self
+            .files
+            .iter()
+            .find(|(file, _)| **file == target.source)?;
+        let mut cursor = Cursor {
+            file,
+            node,
+            line: node.line,
+        };
+        for token in target.pointer.split('/').skip(1) {
+            let key = crate::utils::decode_pointer_token(token);
             let mut entries = cursor.node.entries().iter();
             cursor = match entries.find(|(k, _, _)| *k == key) {
-                Some((_, line, node)) => Cursor { node, line: *line },
-                None => {
-                    let node = cursor.node.items().get(key.parse::<usize>().ok()?)?;
-                    Cursor {
-                        node,
-                        line: node.line,
-                    }
-                }
+                Some((_, line, node)) => cursor.to(node, *line),
+                None => cursor.to_item(cursor.node.items().get(key.parse::<usize>().ok()?)?),
             };
         }
         Some(cursor)
@@ -337,15 +370,15 @@ fn after_key<'p>(path: &'p str, key: &str, separators: &[char]) -> Option<&'p st
 
 /// The entry whose key `path` starts with. Keys can contain separators, so the longest wins.
 fn longest_key<'a, 'p>(
-    node: &'a Node,
+    parent: Cursor<'a>,
     path: &'p str,
     separators: &[char],
 ) -> Option<(Cursor<'a>, &'p str)> {
-    let entries = node.entries().iter();
+    let entries = parent.node.entries().iter();
     entries
         .filter_map(|(key, line, node)| {
             let rest = after_key(path, key, separators)?;
-            Some((Cursor { node, line: *line }, rest))
+            Some((parent.to(node, *line), rest))
         })
         .min_by_key(|(_, rest)| rest.len())
 }
@@ -476,9 +509,18 @@ components:
                   deep.key: { type: string }
 "##;
 
+    fn line_of(content: &str, path: &str) -> usize {
+        let documents = [Document {
+            source: Source::File("spec.yaml".into()),
+            content: content.into(),
+        }];
+        let copied = BTreeMap::new();
+        let locator = Locator::new(&documents, &copied);
+        locator.find(locator.root().expect("root"), path).line
+    }
+
     #[test]
     fn finds_the_line_of_every_kind_of_change() {
-        let locator = Locator::new(SPEC).expect("locator");
         for (path, line) in [
             ("info.title", 3),
             ("servers", 1),
@@ -508,17 +550,14 @@ components:
             ("components.schemas.Pet.gone", 38),
             ("components.schemas.Gone", 37),
         ] {
-            assert_eq!(locator.line_of(path), line, "{path}");
+            assert_eq!(line_of(SPEC, path), line, "{path}");
         }
     }
 
     #[test]
     fn reads_json_and_survives_reference_cycles() {
-        let locator = Locator::new(
-            "{\n\t\"components\": {\n\t\t\"schemas\": {\n\t\t\t\"A\": { \"$ref\": \"#/components/schemas/B\" },\n\t\t\t\"B\": { \"$ref\": \"#/components/schemas/A\" }\n\t\t}\n\t}\n}",
-        )
-        .expect("locator");
-        assert_eq!(locator.line_of("components.schemas.A.x"), 4);
+        let spec = "{\n\t\"components\": {\n\t\t\"schemas\": {\n\t\t\t\"A\": { \"$ref\": \"#/components/schemas/B\" },\n\t\t\t\"B\": { \"$ref\": \"#/components/schemas/A\" }\n\t\t}\n\t}\n}";
+        assert_eq!(line_of(spec, "components.schemas.A.x"), 4);
     }
 
     #[test]
@@ -544,10 +583,9 @@ components:
             ));
         }
         spec.push_str("    C50: { $ref: '#/components/schemas/Item' }\n");
-        let locator = Locator::new(&spec).expect("locator");
         for schema in ["Base.allOf[1]", "Alias", "Item", "C0"] {
             let path = format!("components.schemas.{schema}.name");
-            assert_eq!(locator.line_of(&path), 9, "{path}");
+            assert_eq!(line_of(&spec, &path), 9, "{path}");
         }
     }
 }

@@ -36,6 +36,11 @@ pub fn normalize_path(path: &str) -> String {
     with_leading.trim_end_matches('/').to_string()
 }
 
+/// Decodes the JSON Pointer escapes (RFC 6901): `~1` is `/` and `~0` is `~`.
+pub fn decode_pointer_token(token: &str) -> String {
+    token.replace("~1", "/").replace("~0", "~")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

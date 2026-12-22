@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used)]
 
-use api_diff::cache;
 use api_diff::diff::{self, Severity};
+use api_diff::parser::parse_file;
 use std::io::Write;
 use tempfile::NamedTempFile;
 
@@ -67,8 +67,8 @@ components:
           minLength: 3
 "#;
 
-    let old = cache::get_or_parse(write_spec(old_yaml).path()).expect("parse old");
-    let new = cache::get_or_parse(write_spec(new_yaml).path()).expect("parse new");
+    let old = parse_file(write_spec(old_yaml).path()).expect("parse old");
+    let new = parse_file(write_spec(new_yaml).path()).expect("parse new");
     let report = diff::compare(&old, &new).expect("compare");
 
     let min_length_change = report
@@ -112,8 +112,8 @@ components:
       enum: [pending, active]
 "#;
 
-    let old = cache::get_or_parse(write_spec(old_yaml).path()).expect("parse old");
-    let new = cache::get_or_parse(write_spec(new_yaml).path()).expect("parse new");
+    let old = parse_file(write_spec(old_yaml).path()).expect("parse old");
+    let new = parse_file(write_spec(new_yaml).path()).expect("parse new");
     let report = diff::compare(&old, &new).expect("compare");
 
     let enum_change = report
@@ -181,8 +181,8 @@ components:
           type: string
 "#;
 
-    let old = cache::get_or_parse(write_spec(old_yaml).path()).expect("parse old");
-    let new = cache::get_or_parse(write_spec(new_yaml).path()).expect("parse new");
+    let old = parse_file(write_spec(old_yaml).path()).expect("parse old");
+    let new = parse_file(write_spec(new_yaml).path()).expect("parse new");
     let report = diff::compare(&old, &new).expect("compare");
 
     let property_removed = report

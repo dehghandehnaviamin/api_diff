@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--fail-on <breaking|likely-breaking|warning>` sets which severity fails the run
 - Either specification can be read from git as `REVISION:PATH`, such as `main:openapi.yaml`
 - SARIF results point at the file and line of the change and have a rule per kind of change
+- `$ref`s to other files are followed, as are references to any place inside a document
 - GitHub Action that compares with the target branch and comments on the pull request
 - Install with `cargo binstall`, Homebrew, or the `ghcr.io/dehghandehnaviamin/api_diff` image
 - Linux ARM64 binaries
@@ -23,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `api_diff.toml` that is invalid or has unknown settings is an error; it used to be ignored
   without notice when found in the working directory
 - Rust API: `Config::discover` returns a `Result`, and the theme in `ThemeConfig` and
-  `OutputOptions` is a `theme::Theme`; `ParsedSpec` has new fields, and the SARIF functions
-  need the new specification
+  `OutputOptions` is a `theme::Theme`; `ParsedSpec` has other fields, the SARIF functions
+  need the new specification, and `parser::parse_file` replaces the `cache` module
 
 - Linux binaries are static, so they run on any distribution
 
@@ -32,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `@name` in a specification no longer notifies that person when the Markdown report is posted
   on GitHub
+- Specifications with a `$ref` to a callback can be read
 - Renaming a path parameter is reported as a rename instead of a removed and an added endpoint
 
 ## [0.1.0] - 2026-12-22

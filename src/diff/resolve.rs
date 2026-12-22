@@ -1,3 +1,4 @@
+use crate::utils::decode_pointer_token;
 use openapiv3::{
     Components, Header, OpenAPI, Parameter, PathItem, ReferenceOr, RequestBody, Response, Schema,
 };
@@ -127,11 +128,6 @@ pub fn component_name(reference: &str, section: &str) -> Option<String> {
         .strip_prefix(section)?
         .strip_prefix('/')?;
     (!token.is_empty() && !token.contains('/')).then(|| decode_pointer_token(token))
-}
-
-/// Decodes the JSON Pointer escapes (RFC 6901): `~1` is `/` and `~0` is `~`.
-pub(crate) fn decode_pointer_token(token: &str) -> String {
-    token.replace("~1", "/").replace("~0", "~")
 }
 
 #[cfg(test)]
