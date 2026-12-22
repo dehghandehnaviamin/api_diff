@@ -4,16 +4,20 @@
 //! `$ref` can point at — other files, or places deep inside the document — is copied into
 //! `components` here, and the reference is pointed at the copy.
 
-use crate::diff::resolve::decode_pointer_token;
 use crate::errors::{ApiDiffError, Result};
 use crate::parser::source::Source;
 use crate::parser::visit::{children, Kind};
+use crate::utils::decode_pointer_token;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// References that are replaced by what they refer to can multiply. No real specification comes
 /// close to this many.
 const MAX_INLINED: usize = 100_000;
+
+/// How many of those references can lead to each other. Following them is recursive, so a long
+/// chain would exhaust the stack.
+const MAX_INLINED_DEPTH: usize = 10;
 
 /// A place in a file.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,7 +116,7 @@ impl Linker<'_> {
                 };
                 value["$ref"] = format!("#/components/{section}/{name}").into();
             } else if matches!(kind, Kind::PathItem | Kind::Callback | Kind::SecurityScheme) {
-                return self.replace(kind, value, target);
+                return self.replace(kind, value, target, base);
             }
         }
         for (kind, child) in children(kind, value) {
@@ -122,35 +126,40 @@ impl Linker<'_> {
     }
 
     /// Replaces a reference by its target. Fields next to `$ref` are kept.
-    fn replace(&mut self, kind: Kind, value: &mut Value, target: Target) -> Result<()> {
+    fn replace(
+        &mut self,
+        kind: Kind,
+        value: &mut Value,
+        target: Target,
+        base: &Source,
+    ) -> Result<()> {
         self.inlined += 1;
-        if self.inlined > MAX_INLINED {
+        if self.inlined > MAX_INLINED || self.inlining.len() >= MAX_INLINED_DEPTH {
             return Err(ApiDiffError::parse(
                 self.root.path(),
                 "too many nested path item references",
             ));
         }
-        let siblings = match value.take() {
-            Value::Object(mut object) => {
-                object.remove("$ref");
-                object
-            }
-            _ => Map::new(),
-        };
+        if let Value::Object(object) = value {
+            object.remove("$ref");
+        }
+        // References in these are relative to this file, not to the one with the target.
+        self.visit(kind, value, base)?;
+        let siblings = value.take();
         if self.inlining.contains(&target) {
             tracing::warn!("{}: a path item refers to itself", self.root);
-            *value = Value::Object(siblings);
+            *value = siblings;
             return Ok(());
         }
         *value = self.get(&target).cloned().unwrap_or_default();
-        if let Value::Object(object) = value {
-            object.extend(siblings);
-        }
         let base = target.source.clone();
         self.inlining.push(target);
-        let result = self.visit(kind, value, &base);
+        self.visit(kind, value, &base)?;
         self.inlining.pop();
-        result
+        if let (Value::Object(object), Value::Object(siblings)) = (value, siblings) {
+            object.extend(siblings);
+        }
+        Ok(())
     }
 
     /// The target of a reference, if it exists and can be read.
@@ -164,8 +173,7 @@ impl Linker<'_> {
         if self.files.contains_key(source) {
             return;
         }
-        let loaded = source.allowed_from(self.root).and_then(|()| {
-            let content = source.read()?;
+        let loaded = source.read_from(self.root).and_then(|content| {
             let value = crate::parser::parse_value(source.path(), &content)?;
             Ok((content, value))
         });

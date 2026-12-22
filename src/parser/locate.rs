@@ -340,7 +340,7 @@ impl<'s> Locator<'s> {
             line: node.line,
         };
         for token in target.pointer.split('/').skip(1) {
-            let key = crate::diff::resolve::decode_pointer_token(token);
+            let key = crate::utils::decode_pointer_token(token);
             let mut entries = cursor.node.entries().iter();
             cursor = match entries.find(|(k, _, _)| *k == key) {
                 Some((_, line, node)) => cursor.to(node, *line),

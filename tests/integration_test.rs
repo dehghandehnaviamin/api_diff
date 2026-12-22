@@ -1,13 +1,13 @@
 #![allow(clippy::expect_used)]
 
-use api_diff::cache;
 use api_diff::diff::{self, Severity};
+use api_diff::parser::parse_file;
 
 #[test]
 fn compare_petstore_detects_breaking_changes() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let old = cache::get_or_parse(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
-    let new = cache::get_or_parse(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
+    let old = parse_file(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
+    let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
 
     let report = diff::compare(&old, &new).expect("compare");
     assert!(report.has_breaking_changes());
@@ -25,8 +25,8 @@ fn compare_petstore_detects_breaking_changes() {
 fn identical_specs_score_perfectly() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let path = root.join("examples/specs/petstore-v1.yaml");
-    let old = cache::get_or_parse(&path).expect("old");
-    let new = cache::get_or_parse(&path).expect("new");
+    let old = parse_file(&path).expect("old");
+    let new = parse_file(&path).expect("new");
 
     let report = diff::compare(&old, &new).expect("compare");
     assert_eq!(report.compatibility.score, 100);
@@ -36,8 +36,8 @@ fn identical_specs_score_perfectly() {
 #[test]
 fn json_and_markdown_reports_generate() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let old = cache::get_or_parse(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
-    let new = cache::get_or_parse(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
+    let old = parse_file(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
+    let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
 
     let json = api_diff::report::json::render(&report).expect("json");
@@ -50,8 +50,8 @@ fn json_and_markdown_reports_generate() {
 #[test]
 fn html_report_is_self_contained() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let old = cache::get_or_parse(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
-    let new = cache::get_or_parse(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
+    let old = parse_file(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
+    let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
 
     let html =
@@ -64,8 +64,8 @@ fn html_report_is_self_contained() {
 #[test]
 fn sarif_report_has_results() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let old = cache::get_or_parse(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
-    let new = cache::get_or_parse(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
+    let old = parse_file(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
+    let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
 
     let sarif = api_diff::report::sarif::render(&report, &new).expect("sarif");
@@ -100,8 +100,8 @@ fn html_report_does_not_execute_spec_content() {
 #[test]
 fn html_report_script_uses_serialized_severity_and_category_names() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let old = cache::get_or_parse(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
-    let new = cache::get_or_parse(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
+    let old = parse_file(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
+    let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
     let html =
         api_diff::report::html::render(&report, api_diff::report::ReportOptions { theme: "dark" });

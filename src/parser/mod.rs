@@ -40,7 +40,8 @@ pub fn parse_file(path: &Path) -> Result<ParsedSpec> {
 }
 
 pub fn parse_source(source: &Source) -> Result<ParsedSpec> {
-    parse(source, &source.read()?)
+    let source = source.pinned();
+    parse(&source, &source.read()?)
 }
 
 /// Parses text as if it had been read from `path`.
