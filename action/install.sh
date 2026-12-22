@@ -29,7 +29,7 @@ dir="$RUNNER_TEMP/api_diff"
 mkdir -p "$dir"
 cd "$dir"
 for file in "$asset" SHA256SUMS; do
-  curl -sSfL --retry 3 -o "$file" "$url/$file"
+  curl -sSfL --retry 3 --connect-timeout 15 --max-time 120 -o "$file" "$url/$file"
 done
 
 # A missing entry leaves nothing to check, which must fail as well.
@@ -40,9 +40,13 @@ else
   shasum -a 256 -c expected
 fi
 
+binary=api_diff
 case "$asset" in
-  *.zip) unzip -qo "$asset" ;;
+  *.zip)
+    unzip -qo "$asset"
+    binary=api_diff.exe
+    ;;
   *) tar xzf "$asset" ;;
 esac
-./api_diff --version
+"./$binary" --version
 echo "$dir" >> "$GITHUB_PATH"
