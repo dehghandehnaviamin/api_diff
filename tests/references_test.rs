@@ -1,8 +1,9 @@
 //! Specifications that are split over several files, or that refer to places inside themselves.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use api_diff::diff::{self, DiffReport, Severity};
 use api_diff::parser::{parse_file, ParsedSpec};
+use openapiv3::ReferenceOr;
 use std::path::Path;
 
 const ROOT: &str = r##"openapi: 3.0.3
@@ -254,6 +255,55 @@ x-callback:
     write("loop.yaml", "$ref: loop.yaml\n");
     let spec = parse_file(&dir.path().join("spec.yaml")).expect("parse");
     assert_eq!(compare(&spec, &spec).changes.len(), 0);
+    let ReferenceOr::Item(item) = &spec.spec.paths.paths["/a"] else {
+        panic!("the path item was not replaced");
+    };
+    let callback = &item.post.as_ref().expect("post").callbacks["done"];
+    assert_eq!(
+        callback.keys().collect::<Vec<_>>(),
+        ["{$request.body#/url}"]
+    );
+}
+
+#[test]
+fn fields_next_to_a_reference_keep_their_own_base() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, content: &str| {
+        std::fs::write(dir.path().join(name), content).expect("write");
+    };
+    std::fs::create_dir(dir.path().join("items")).expect("mkdir");
+    write(
+        "spec.yaml",
+        "openapi: 3.0.3\ninfo: { title: T, version: '1' }\npaths: { /a: { $ref: items/a.yaml, parameters: [{ $ref: id.yaml }] } }\n",
+    );
+    write("items/a.yaml", "get: { responses: {} }\n");
+    write(
+        "id.yaml",
+        "{ name: id, in: query, schema: { type: string } }\n",
+    );
+    let old = parse_file(&dir.path().join("spec.yaml")).expect("parse");
+    assert_eq!(old.documents.len(), 3);
+    write(
+        "id.yaml",
+        "{ name: id, in: query, schema: { type: integer } }\n",
+    );
+    let new = parse_file(&dir.path().join("spec.yaml")).expect("parse");
+    let report = compare(&old, &new);
+    assert_eq!(report.changes.len(), 1);
+    assert_eq!(report.changes[0].path, "/a [GET] parameter query.id");
+}
+
+#[test]
+fn long_chains_of_path_items_are_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for i in 0..5000 {
+        let content = format!("$ref: item{}.yaml\n", i + 1);
+        std::fs::write(dir.path().join(format!("item{i}.yaml")), content).expect("write");
+    }
+    let spec =
+        "openapi: 3.0.3\ninfo: { title: T, version: '1' }\npaths: { /a: { $ref: item0.yaml } }\n";
+    std::fs::write(dir.path().join("spec.yaml"), spec).expect("write");
+    assert!(parse_file(&dir.path().join("spec.yaml")).is_err());
 }
 
 #[test]

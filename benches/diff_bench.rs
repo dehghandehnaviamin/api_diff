@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used)]
 
-use api_diff::cache;
 use api_diff::diff;
+use api_diff::parser::parse_file;
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::path::PathBuf;
 
@@ -12,8 +12,8 @@ fn bench_compare(c: &mut Criterion) {
 
     c.bench_function("compare_petstore", |b| {
         b.iter(|| {
-            let old_spec = cache::get_or_parse(&old).expect("old spec");
-            let new_spec = cache::get_or_parse(&new).expect("new spec");
+            let old_spec = parse_file(&old).expect("old spec");
+            let new_spec = parse_file(&new).expect("new spec");
             black_box(diff::compare(&old_spec, &new_spec).expect("compare"));
         });
     });

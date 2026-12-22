@@ -1,4 +1,3 @@
-pub mod cache;
 pub mod cli;
 pub mod compatibility;
 pub mod config;
@@ -18,8 +17,8 @@ use crate::report::ReportOptions;
 pub fn run(cli: Cli) -> Result<i32> {
     let config = load_config(&cli)?;
 
-    let old = crate::cache::get_or_parse(&cli.old)?;
-    let new = crate::cache::get_or_parse(&cli.new)?;
+    let old = crate::parser::parse_file(&cli.old)?;
+    let new = crate::parser::parse_file(&cli.new)?;
 
     let mut report = crate::diff::compare(&old, &new)?;
     crate::compatibility::finalize_report(&mut report, &config);

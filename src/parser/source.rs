@@ -11,6 +11,9 @@ pub enum Source {
     /// A file as it is in `revision`. The path is relative to the root of the repository.
     Git {
         revision: String,
+        /// What `revision` stands for, once that is known. A branch can move while files are
+        /// being read.
+        commit: Option<String>,
         path: String,
     },
 }
@@ -19,7 +22,7 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::File(path) => write!(f, "{}", path.display()),
-            Self::Git { revision, path } => write!(f, "{revision}:{path}"),
+            Self::Git { revision, path, .. } => write!(f, "{revision}:{path}"),
         }
     }
 }
@@ -59,8 +62,26 @@ impl Source {
         })?;
         Ok(Self::Git {
             revision: revision.to_string(),
+            commit: None,
             path,
         })
+    }
+
+    /// Fixes a revision to its commit, so that every file is read from the same one. Something
+    /// that is not a commit, such as the staged version, stays as it is.
+    pub fn pinned(&self) -> Self {
+        let mut pinned = self.clone();
+        if let Self::Git {
+            revision, commit, ..
+        } = &mut pinned
+        {
+            let object = format!("{revision}^{{commit}}");
+            if !revision.is_empty() && commit.is_none() {
+                let found = git(&["rev-parse", "--verify", "--quiet", &object]);
+                *commit = found.ok().map(|id| id.trim().to_string());
+            }
+        }
+        pinned
     }
 
     pub fn read(&self) -> Result<String> {
@@ -71,7 +92,14 @@ impl Source {
                     source,
                 })
             }
-            Self::Git { .. } => git(&["cat-file", "blob", &self.to_string()]),
+            Self::Git {
+                revision,
+                commit,
+                path,
+            } => {
+                let revision = commit.as_ref().unwrap_or(revision);
+                git(&["cat-file", "blob", &format!("{revision}:{path}")])
+            }
         }
     }
 
@@ -86,22 +114,29 @@ impl Source {
                 let directory = path.parent().unwrap_or(Path::new(""));
                 Self::File(clean(&directory.join(file)))
             }
-            Self::Git { revision, path } => {
+            Self::Git {
+                revision,
+                commit,
+                path,
+            } => {
                 let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
                 Self::Git {
                     revision: revision.clone(),
+                    commit: commit.clone(),
                     path: normalize(&format!("{directory}/{file}"))?,
                 }
             }
         })
     }
 
+    /// Reads a file that the specification `root` refers to.
+    ///
     /// Files may only refer to others in the directory of the specification or the working
     /// directory. Otherwise, a specification from someone else could put any file that this
     /// user can read into a report. A git revision has nothing but the repository to read.
-    pub fn allowed_from(&self, root: &Self) -> Result<()> {
+    pub fn read_from(&self, root: &Self) -> Result<String> {
         let (Self::File(path), Self::File(root)) = (self, root) else {
-            return Ok(());
+            return self.read();
         };
         let canonical = |path: &Path| {
             let path = if path.as_os_str().is_empty() {
@@ -118,7 +153,8 @@ impl Source {
         let directory = root.parent().unwrap_or(Path::new(""));
         for allowed in [directory, Path::new(".")] {
             if canonical(allowed).is_ok_and(|allowed| file.starts_with(allowed)) {
-                return Ok(());
+                // Not `path`, which could be a link that leads somewhere else by now.
+                return Self::File(file).read();
             }
         }
         Err(ApiDiffError::Other(format!(
@@ -212,6 +248,7 @@ mod tests {
     fn recognizes_git_revisions() {
         let git = |revision: &str, path: &str| Source::Git {
             revision: revision.into(),
+            commit: None,
             path: path.into(),
         };
         assert_eq!(parse("main:a.yaml").expect("git"), git("main", "a.yaml"));
