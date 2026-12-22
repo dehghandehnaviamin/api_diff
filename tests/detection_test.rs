@@ -2,8 +2,9 @@
 //! was silently missed, or crashed the process.
 #![allow(clippy::expect_used)]
 
-use api_diff::compatibility::score;
-use api_diff::diff::{self, Change, DiffReport, Severity};
+use api_diff::compatibility::{finalize_report, score};
+use api_diff::config::Config;
+use api_diff::diff::{self, Change, ChangeKind, DiffReport, Severity, VersionBump};
 use api_diff::parser::{parse_content, ParsedSpec};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -486,4 +487,85 @@ fn ignored_changes_do_not_affect_the_confidence() {
     let score = score::compute(&changes);
     assert_eq!(score.score, counted.score);
     assert!((score.confidence - counted.confidence).abs() < f32::EPSILON);
+}
+
+fn path_with_parameter(path: &str, name: &str, ty: &str) -> Value {
+    json!({ path: { "get": {
+        "parameters": [
+            { "name": name, "in": "path", "required": true, "schema": { "type": ty } },
+        ],
+        "responses": { "200": { "description": "ok" } },
+    } } })
+}
+
+#[test]
+fn renaming_a_path_parameter_keeps_the_endpoint() {
+    let old = spec(path_with_parameter("/u/{id}/x", "id", "string"), json!({}));
+    let renamed = spec(
+        path_with_parameter("/u/{userId}/x", "userId", "string"),
+        json!({}),
+    );
+    let report = compare(&old, &renamed);
+    assert_eq!(report.changes.len(), 1, "{:?}", report.changes);
+    assert_eq!(report.changes[0].kind, ChangeKind::Renamed);
+    assert_eq!(report.changes[0].severity, Severity::Information);
+    assert_eq!(report.statistics.endpoints_modified, 1);
+
+    // Other changes to the renamed endpoint are still found.
+    let retyped = spec(
+        path_with_parameter("/u/{userId}/x", "userId", "integer"),
+        json!({}),
+    );
+    let report = compare(&old, &retyped);
+    assert!(report
+        .breaking_changes()
+        .any(|c| c.path == "/u/{userId}/x [GET] parameter path.userId"));
+}
+
+#[test]
+fn ambiguous_path_parameter_renames_are_not_guessed() {
+    let old = spec(json!({ "/u/{a}": {}, "/u/{b}": {} }), json!({}));
+    let new = spec(json!({ "/u/{c}": {} }), json!({}));
+    let report = compare(&old, &new);
+    assert_eq!(report.compatibility.breaking_count, 2);
+    assert_eq!(report.statistics.endpoints_added, 1);
+    assert_eq!(report.changes.len(), 3, "{:?}", report.changes);
+}
+
+fn with_config(config: &str) -> DiffReport {
+    let server = |url: &str| {
+        let mut spec = spec(json!({}), json!({}));
+        spec["servers"] = json!([{ "url": url }]);
+        spec
+    };
+    let mut report = compare(&server("https://a.example"), &server("https://b.example"));
+    let config: Config = toml::from_str(config).expect("config");
+    finalize_report(&mut report, &config);
+    report
+}
+
+#[test]
+fn likely_breaking_changes_recommend_a_major_version() {
+    let report = with_config("");
+    assert_eq!(report.compatibility.likely_breaking_count, 1);
+    assert_eq!(report.version_recommendation.bump, VersionBump::Major);
+    assert!(!report.has_changes_at_least(Severity::Breaking));
+    assert!(report.has_changes_at_least(Severity::LikelyBreaking));
+    assert!(report.has_changes_at_least(Severity::Warning));
+}
+
+#[test]
+fn likely_breaking_changes_can_be_treated_as_breaking() {
+    let rule = "[rules]\ntreat_likely_breaking_as_breaking = true\n";
+    assert_eq!(with_config(rule).compatibility.breaking_count, 1);
+
+    let overridden = format!("{rule}[severity_overrides]\nservers = \"LIKELY_BREAKING\"\n");
+    assert_eq!(with_config(&overridden).compatibility.breaking_count, 0);
+
+    for severity in ["LIKELY_BREAKING", "BREAKING"] {
+        let ignore = format!("[[ignore]]\npath = \"servers\"\nseverity = \"{severity}\"\n");
+        let ignored = with_config(&format!("{rule}{ignore}"));
+        assert_eq!(ignored.compatibility.breaking_count, 0, "{severity}");
+        assert_eq!(ignored.compatibility.score, 100, "{severity}");
+    }
 }

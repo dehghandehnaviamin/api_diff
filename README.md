@@ -165,17 +165,19 @@ Keyboard-driven interface inspired by Lazygit and K9s:
 ### Fail on breaking changes
 
 ```bash
-api_diff baseline.yaml pr.yaml --fail-on-breaking
+api_diff baseline.yaml pr.yaml --fail-on breaking         # or --fail-on-breaking
+api_diff baseline.yaml pr.yaml --fail-on likely-breaking  # also fails on LIKELY BREAKING
+api_diff baseline.yaml pr.yaml --fail-on warning          # also fails on WARNING
 ```
 
 | Exit code | Meaning                                                                   |
 | --------- | ------------------------------------------------------------------------- |
 | `0`       | Compared successfully                                                     |
-| `1`       | `BREAKING` changes found, only with `--fail-on-breaking`                  |
+| `1`       | Changes of the `--fail-on` severity or worse were found                   |
 | `2`       | Error, such as a missing file, an invalid specification, or a bad option  |
 
-`LIKELY BREAKING` changes do not fail the run. To make one fail, raise its path to `BREAKING`
-under [`severity_overrides`](#configuration).
+Without `--fail-on`, changes never fail the run. To change the verdict for a single path, use
+[`severity_overrides`](#configuration).
 
 
 
@@ -218,6 +220,12 @@ severity = "INFORMATION"
 
 [severity_overrides]
 "servers" = "WARNING"
+
+[theme]
+default = "light"
+
+[rules]
+treat_likely_breaking_as_breaking = true
 ```
 
 - `[[ignore]]` matches any change whose path contains `path` or matches it as a regular
@@ -225,8 +233,11 @@ severity = "INFORMATION"
   report as `INFORMATION` and do not affect the score or exit code.
 - `[severity_overrides]` needs the exact path shown in the report.
 
-The HTML theme is set with `--theme dark` or `--theme light`. The `[theme]` and `[rules]`
-sections are accepted but have no effect yet.
+- `theme.default` is the theme of the HTML report, `dark` or `light`. `--theme` takes precedence.
+- `treat_likely_breaking_as_breaking` reports every `LIKELY BREAKING` change as `BREAKING`,
+  except on paths that have a severity override.
+
+A configuration file that cannot be read, or that has unknown settings, is an error.
 
 
 
@@ -290,8 +301,8 @@ open report.html
 
 - [ ] OpenAPI 3.1 JSON Schema dialect full support
 - [X] `$ref` resolution and deep schema diffing
-- [ ] Endpoint rename detection (heuristic); for now, renaming a path parameter is reported as
-  a removed and an added endpoint
+- [X] Path parameter rename detection
+- [ ] Endpoint rename detection (heuristic)
 - [ ] GitHub PR comment integration
 - [ ] WASM playground
 - [ ] VS Code extension
