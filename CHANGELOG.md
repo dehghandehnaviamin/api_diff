@@ -7,37 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-22
+
+First release.
+
 ### Added
 
-- Initial release of `api_diff` CLI
-- OpenAPI 3.0 support, and limited 3.1 support (YAML and JSON)
-- Breaking change detection across endpoints, parameters, schemas, auth, and responses
+- `api_diff` CLI comparing two OpenAPI 3.0 specifications in YAML or JSON, with limited
+  OpenAPI 3.1 support
+- Change detection across endpoints, path-level and operation parameters, request bodies,
+  responses and their headers, schemas, security, servers, and tags
+- Direction-aware severities: shared schemas are judged by whether requests, responses, or
+  both use them
+- `$ref` resolution inside a document, with a warning on stderr for references that could not
+  be resolved and so were not compared
 - Compatibility score, risk level, and semantic version recommendations
 - Report formats: console, JSON, Markdown, HTML, SARIF, CSV
-- Premium HTML dashboard with dark/light themes, search, and filters
+- HTML dashboard with dark/light themes, search, and filters
 - Interactive terminal UI built with ratatui
 - Configuration via `api_diff.toml`
 - CI/CD exit codes with `--fail-on-breaking`
-- Integration and benchmark test suites
-- Comparison of path-level parameters, global security, `default` responses, response headers,
-  and numeric formats
-- Warning on stderr listing `$ref`s that could not be resolved and so were not compared
 
-### Changed
+### Known limitations
 
-- Shared component schemas are judged by how they are used: in requests, responses, or both
-- Enum, nullable, optional-property, and `oneOf`/`anyOf` severities now depend on direction
-- Security changes are `SAFE` when existing credentials still work, otherwise `BREAKING`
-- Log output goes to stderr instead of stdout
-- Minimum supported Rust version is 1.88, as the locked dependencies require
+- OpenAPI 3.1 documents using `type` arrays, numeric `exclusiveMinimum`/`exclusiveMaximum`, or
+  no `paths` are rejected, and keywords that 3.0 does not have are ignored
+- The `theme.default` and `rules.treat_likely_breaking_as_breaking` settings have no effect yet
+- SARIF results do not point at a file, so code scanning tools may not place them
+- Renaming a path parameter is reported as a removed and an added endpoint
 
-### Fixed
-
-- Required fields added to a `$ref`'d request schema were reported as `SAFE`
-- Stack overflow when comparing two different recursive schemas
-- Infinite loop on circular `$ref`s
-- Removing the whole `components` section was not detected
-
-### Security
-
-- Text from a specification could run as script in the HTML report
+[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/dehghandehnaviamin/api_diff/releases/tag/v0.1.0

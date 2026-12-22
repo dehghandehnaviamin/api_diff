@@ -53,6 +53,9 @@ cargo install api_diff
 git clone https://github.com/dehghandehnaviamin/api_diff.git && cd api_diff && cargo install --path .
 ```
 
+Prebuilt binaries for Linux, macOS, and Windows are on the
+[releases page](https://github.com/dehghandehnaviamin/api_diff/releases).
+
 
 
 ### Compare specs

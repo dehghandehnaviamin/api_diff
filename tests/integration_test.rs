@@ -96,3 +96,24 @@ fn html_report_does_not_execute_spec_content() {
     assert_eq!(html.matches("</script>").count(), 1);
     assert!(!html.contains("<!--"));
 }
+
+#[test]
+fn html_report_script_uses_serialized_severity_and_category_names() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let old = cache::get_or_parse(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
+    let new = cache::get_or_parse(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
+    let report = diff::compare(&old, &new).expect("compare");
+    let html =
+        api_diff::report::html::render(&report, api_diff::report::ReportOptions { theme: "dark" });
+
+    // The page filters on the JSON names, not on the labels shown to people.
+    assert!(html.contains(r#""severity":"LIKELY_BREAKING""#));
+    assert!(!html.contains("LIKELY BREAKING"));
+    for attribute in [
+        r#"data-filter="LIKELY_BREAKING""#,
+        r#"data-cat="authentication security_scheme""#,
+        r#"data-cat="request_body parameter""#,
+    ] {
+        assert!(html.contains(attribute), "{attribute}");
+    }
+}
