@@ -2,6 +2,7 @@
 //! was silently missed, or crashed the process.
 #![allow(clippy::expect_used)]
 
+use api_diff::compatibility::score;
 use api_diff::diff::{self, Change, DiffReport, Severity};
 use api_diff::parser::{parse_content, ParsedSpec};
 use serde_json::{json, Value};
@@ -466,4 +467,23 @@ fn removing_the_whole_components_section_is_detected() {
     let mut new = spec(json!({}), json!({}));
     new.as_object_mut().expect("object").remove("components");
     assert_severity(&compare(&old, &new), "Schema removed", Severity::Breaking);
+}
+
+#[test]
+fn ignored_changes_do_not_affect_the_confidence() {
+    let old = json!({ "/a": {}, "/b": {} });
+    let removed = compare(&spec(old, json!({})), &spec(json!({}), json!({})));
+    let counted = score::compute(&removed.changes[..1]);
+
+    let mut changes = removed.changes;
+    assert_eq!(changes.len(), 2);
+    changes[1].severity = Severity::Information;
+    changes[1].tags.push("ignored".to_string());
+    // Enough ignored changes to lift the confidence off its lower bound if they counted.
+    let ignored = changes[1].clone();
+    changes.extend(std::iter::repeat_n(ignored, 8));
+
+    let score = score::compute(&changes);
+    assert_eq!(score.score, counted.score);
+    assert!((score.confidence - counted.confidence).abs() < f32::EPSILON);
 }
