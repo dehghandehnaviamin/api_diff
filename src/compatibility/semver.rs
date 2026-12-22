@@ -21,15 +21,25 @@ pub fn recommend(changes: &[Change], score: &CompatibilityScore) -> VersionRecom
             )
     });
 
-    let has_warnings = score.likely_breaking_count > 0 || score.warning_count > 0;
+    if score.likely_breaking_count > 0 {
+        return VersionRecommendation {
+            bump: VersionBump::Major,
+            reason: "Likely breaking changes detected".into(),
+            explanation: format!(
+                "{} likely breaking change(s) can break existing clients. A MAJOR version is the \
+                 safe choice unless you have confirmed that they do not.",
+                score.likely_breaking_count
+            ),
+        };
+    }
 
-    if has_warnings {
+    if score.warning_count > 0 {
         return VersionRecommendation {
             bump: VersionBump::Minor,
             reason: "Potentially risky changes detected".into(),
             explanation: format!(
-                "{} likely-breaking and {} warning change(s) suggest a MINOR version with careful review.",
-                score.likely_breaking_count, score.warning_count
+                "{} warning change(s) suggest a MINOR version with careful review.",
+                score.warning_count
             ),
         };
     }

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--fail-on <breaking|likely-breaking|warning>` sets which severity fails the run
+- The `theme.default` and `rules.treat_likely_breaking_as_breaking` settings now work
+
+### Changed
+
+- `LIKELY BREAKING` changes recommend a MAJOR version instead of a MINOR one
+- An `api_diff.toml` that is invalid or has unknown settings is an error; it used to be ignored
+  without notice when found in the working directory
+
+### Fixed
+
+- Renaming a path parameter is reported as a rename instead of a removed and an added endpoint
+
 ## [0.1.0] - 2026-12-22
 
 First release.

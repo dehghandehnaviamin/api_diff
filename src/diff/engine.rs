@@ -16,11 +16,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Security = Option<Vec<SecurityRequirement>>;
 
+/// Old path parameter names mapped to the new ones, for a path where only those differ.
+type ParameterRenames = BTreeMap<String, String>;
+
 /// One version of an operation, with what it inherits from its path and the document.
 struct OperationSide<'s> {
     operation: &'s Operation,
     path_parameters: &'s [ReferenceOr<Parameter>],
     global_security: &'s Security,
+    renames: &'s ParameterRenames,
 }
 
 impl<'s> OperationSide<'s> {
@@ -73,12 +77,7 @@ fn parameter_location(parameter: &Parameter) -> &'static str {
 
 pub fn compare(old: &ParsedSpec, new: &ParsedSpec) -> crate::errors::Result<DiffReport> {
     let mut changes = Vec::new();
-    let mut counter = 0usize;
-
-    let mut push = |change: Change| {
-        counter += 1;
-        changes.push(change);
-    };
+    let mut push = |change: Change| changes.push(change);
 
     let old_refs = SpecRefs::new(&old.spec);
     let new_refs = SpecRefs::new(&new.spec);
@@ -104,9 +103,7 @@ pub fn compare(old: &ParsedSpec, new: &ParsedSpec) -> crate::errors::Result<Diff
         }
     }
 
-    let report = build_report(old, new, changes);
-    let _ = counter; // used for future id generation expansion
-    Ok(report)
+    Ok(build_report(old, new, changes))
 }
 
 fn build_report(old: &ParsedSpec, new: &ParsedSpec, changes: Vec<Change>) -> DiffReport {
@@ -346,6 +343,49 @@ fn paths_by_name(spec: &OpenAPI) -> BTreeMap<String, &ReferenceOr<PathItem>> {
     paths.map(|(k, v)| (normalize_path(k), v)).collect()
 }
 
+/// Splits a path template into its shape, which is all that matters on the wire, and its
+/// parameter names: `/users/{id}` is `/users/{}` and `id`.
+fn path_shape(path: &str) -> (String, Vec<&str>) {
+    let mut shape = String::with_capacity(path.len());
+    let mut names = Vec::new();
+    let mut rest = path;
+    while let Some((before, after)) = rest.split_once('{') {
+        let Some((name, after)) = after.split_once('}') else {
+            break;
+        };
+        shape.push_str(before);
+        shape.push_str("{}");
+        names.push(name);
+        rest = after;
+    }
+    shape.push_str(rest);
+    (shape, names)
+}
+
+/// Pairs removed paths with added ones that differ only in parameter names. A shape that
+/// occurs more than once on either side is left alone, because the pairing would be a guess.
+fn renamed_paths(removed: &[&String], added: &[&String]) -> Vec<(String, String)> {
+    let by_shape = |paths: &[&String]| {
+        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for path in paths {
+            map.entry(path_shape(path).0)
+                .or_default()
+                .push(path.to_string());
+        }
+        map
+    };
+    let mut added = by_shape(added);
+    by_shape(removed)
+        .into_iter()
+        .filter_map(
+            |(shape, old)| match (&old[..], &added.remove(&shape)?[..]) {
+                ([old], [new]) => Some((old.clone(), new.clone())),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 /// Text for one side of a reference that could not be compared.
 fn reference_label<T>(resolved: Resolved<'_, T>) -> String {
     match resolved {
@@ -380,8 +420,15 @@ fn compare_paths(
 
     let old_set: BTreeSet<_> = old_paths.keys().cloned().collect();
     let new_set: BTreeSet<_> = new_paths.keys().cloned().collect();
+    let renamed = renamed_paths(
+        &old_set.difference(&new_set).collect::<Vec<_>>(),
+        &new_set.difference(&old_set).collect::<Vec<_>>(),
+    );
 
     for removed in old_set.difference(&new_set) {
+        if renamed.iter().any(|(old, _)| old == removed) {
+            continue;
+        }
         push(make_change(
             Severity::Breaking,
             ChangeCategory::Endpoint,
@@ -398,6 +445,9 @@ fn compare_paths(
     }
 
     for added in new_set.difference(&old_set) {
+        if renamed.iter().any(|(_, new)| new == added) {
+            continue;
+        }
         push(make_change(
             Severity::Safe,
             ChangeCategory::Endpoint,
@@ -413,16 +463,43 @@ fn compare_paths(
         ));
     }
 
+    for (old_path, new_path) in &renamed {
+        push(make_change(
+            Severity::Information,
+            ChangeCategory::Endpoint,
+            ChangeKind::Renamed,
+            new_path,
+            "Path parameter renamed",
+            "Only the names of path parameters changed.",
+            Some(old_path.clone()),
+            Some(new_path.clone()),
+            "Requests are unchanged; generated clients may name the argument differently.",
+            "Mention the new name in release notes if you publish generated clients.",
+            vec!["endpoint".into(), "renamed".into()],
+        ));
+    }
+
     let mut inherits_security = false;
-    for path in old_set.intersection(&new_set) {
-        let old_item = ctx.old_refs.path_item(old_paths[path]);
+    let unchanged = old_set.intersection(&new_set);
+    let pairs = unchanged
+        .map(|path| (path, path))
+        .chain(renamed.iter().map(|(old, new)| (old, new)));
+    for (old_path, path) in pairs {
+        let old_item = ctx.old_refs.path_item(old_paths[old_path]);
         let new_item = ctx.new_refs.path_item(new_paths[path]);
+        let renames = path_shape(old_path)
+            .1
+            .into_iter()
+            .zip(path_shape(path).1)
+            .map(|(old, new)| (old.to_string(), new.to_string()))
+            .collect();
         match (old_item, new_item) {
             (Ok(old_item), Ok(new_item)) => {
                 inherits_security |= compare_path_item(
                     path,
                     (old_item, &old.spec.security),
                     (new_item, &new.spec.security),
+                    &renames,
                     ctx,
                     push,
                 );
@@ -450,6 +527,7 @@ fn compare_path_item(
     path: &str,
     (old, old_security): (&PathItem, &Security),
     (new, new_security): (&PathItem, &Security),
+    renames: &ParameterRenames,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) -> bool {
@@ -499,11 +577,13 @@ fn compare_path_item(
                         operation: old_op,
                         path_parameters: &old.parameters,
                         global_security: old_security,
+                        renames,
                     },
                     &OperationSide {
                         operation: new_op,
                         path_parameters: &new.parameters,
                         global_security: new_security,
+                        renames: &ParameterRenames::new(),
                     },
                     ctx,
                     push,
@@ -706,8 +786,12 @@ fn parameter_map<'s>(
     {
         match refs.parameter(param) {
             Ok(p) => {
-                let name = &p.parameter_data_ref().name;
-                map.insert(format!("{}:{name}", parameter_location(p)), p);
+                let location = parameter_location(p);
+                let mut name = &p.parameter_data_ref().name;
+                if location == "path" {
+                    name = side.renames.get(name).unwrap_or(name);
+                }
+                map.insert(format!("{location}:{name}"), p);
             }
             Err(reference) => {
                 unresolved.insert(reference);

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Ordered from the most severe to the least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Severity {
     Breaking,
@@ -225,6 +226,21 @@ impl DiffReport {
     }
 
     pub fn has_breaking_changes(&self) -> bool {
-        self.compatibility.breaking_count > 0
+        self.has_changes_at_least(Severity::Breaking)
+    }
+
+    /// Whether any change is as severe as `threshold` or worse.
+    pub fn has_changes_at_least(&self, threshold: Severity) -> bool {
+        let counts = &self.compatibility;
+        Severity::ALL
+            .into_iter()
+            .zip([
+                counts.breaking_count,
+                counts.likely_breaking_count,
+                counts.warning_count,
+                counts.safe_count,
+                counts.information_count,
+            ])
+            .any(|(severity, count)| severity <= threshold && count > 0)
     }
 }

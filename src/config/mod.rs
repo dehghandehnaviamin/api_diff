@@ -1,9 +1,11 @@
+use crate::cli::ThemeArg;
 use crate::diff::Severity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     pub ignore: Vec<IgnoreRule>,
@@ -16,6 +18,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IgnoreRule {
     pub path: String,
     #[serde(default)]
@@ -23,17 +26,18 @@ pub struct IgnoreRule {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThemeConfig {
-    #[serde(default = "default_theme")]
-    pub default: String,
-}
-
-fn default_theme() -> String {
-    "dark".into()
+    /// Theme of the HTML report when `--theme` is not given.
+    #[serde(default)]
+    pub default: ThemeArg,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleConfig {
+    /// Reports every `LIKELY_BREAKING` change as `BREAKING`, except where a severity
+    /// override asks for another verdict.
     #[serde(default)]
     pub treat_likely_breaking_as_breaking: bool,
 }
@@ -46,17 +50,19 @@ impl Config {
                 source,
             }
         })?;
-        toml::from_str(&content).map_err(|e| crate::errors::ApiDiffError::Config(e.to_string()))
+        toml::from_str(&content)
+            .map_err(|e| crate::errors::ApiDiffError::Config(format!("{}: {e}", path.display())))
     }
 
-    pub fn discover() -> Option<Self> {
+    /// Loads the configuration from the working directory, if there is one.
+    pub fn discover() -> crate::errors::Result<Option<Self>> {
         for candidate in ["api_diff.toml", ".api_diff.toml"] {
             let path = Path::new(candidate);
             if path.exists() {
-                return Self::load(path).ok();
+                return Self::load(path).map(Some);
             }
         }
-        None
+        Ok(None)
     }
 
     pub fn should_ignore(&self, path: &str, severity: Severity) -> bool {

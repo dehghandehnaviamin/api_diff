@@ -5,12 +5,18 @@ pub mod semver;
 
 pub fn apply_rules(changes: &mut [Change], config: &crate::config::Config) {
     for change in changes.iter_mut() {
-        if let Some(override_severity) = config.severity_override(&change.path) {
-            change.severity = override_severity;
+        let override_severity = config.severity_override(&change.path);
+        if let Some(severity) = override_severity {
+            change.severity = severity;
         }
         if config.should_ignore(&change.path, change.severity) {
             change.severity = Severity::Information;
             change.tags.push("ignored".into());
+        } else if config.rules.treat_likely_breaking_as_breaking
+            && override_severity.is_none()
+            && change.severity == Severity::LikelyBreaking
+        {
+            change.severity = Severity::Breaking;
         }
     }
 }

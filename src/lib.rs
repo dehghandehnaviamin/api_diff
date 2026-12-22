@@ -25,7 +25,7 @@ pub fn run(cli: Cli) -> Result<i32> {
     crate::compatibility::finalize_report(&mut report, &config);
 
     let options = ReportOptions {
-        theme: cli.output.theme.as_str(),
+        theme: cli.output.theme.unwrap_or(config.theme.default).as_str(),
     };
 
     let has_output = cli.output.html.is_some()
@@ -76,20 +76,17 @@ pub fn run(cli: Cli) -> Result<i32> {
         print_console_summary(&report);
     }
 
-    if cli.behavior.fail_on_breaking && report.has_breaking_changes() {
-        return Ok(1);
-    }
-
-    Ok(0)
+    let failed = cli
+        .behavior
+        .fail_threshold()
+        .is_some_and(|threshold| report.has_changes_at_least(threshold));
+    Ok(i32::from(failed))
 }
 
 fn load_config(cli: &Cli) -> Result<Config> {
-    if let Some(path) = &cli.config {
-        Config::load(path)
-    } else if let Some(config) = Config::discover() {
-        Ok(config)
-    } else {
-        Ok(Config::default())
+    match &cli.config {
+        Some(path) => Config::load(path),
+        None => Ok(Config::discover()?.unwrap_or_default()),
     }
 }
 
