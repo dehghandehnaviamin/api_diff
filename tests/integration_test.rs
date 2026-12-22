@@ -68,7 +68,7 @@ fn sarif_report_has_results() {
     let new = cache::get_or_parse(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
 
-    let sarif = api_diff::report::sarif::render(&report).expect("sarif");
+    let sarif = api_diff::report::sarif::render(&report, &new).expect("sarif");
     assert!(sarif.contains("\"version\": \"2.1.0\""));
     assert!(sarif.contains("\"results\""));
 }
@@ -146,4 +146,41 @@ fn html_report_script_uses_serialized_severity_and_category_names() {
             "tag",
         ]
     );
+}
+
+#[test]
+fn sarif_points_at_the_server_that_changed() {
+    let parse = |urls: [&str; 2]| {
+        let spec = format!(
+            "openapi: 3.0.3\ninfo: {{title: T, version: '1'}}\nservers:\n  - url: {}\n  - url: {}\npaths: {{}}\n",
+            urls[0], urls[1]
+        );
+        api_diff::parser::parse_content(std::path::Path::new("s.yaml"), &spec).expect("parse")
+    };
+    let new = parse(["https://a.example", "https://c.example"]);
+    let mut report =
+        diff::compare(&parse(["https://b.example", "https://d.example"]), &new).expect("compare");
+    for change in &mut report.changes {
+        change.severity = Severity::Warning;
+    }
+    let sarif = api_diff::report::sarif::render(&report, &new).expect("sarif");
+    let sarif: serde_json::Value = serde_json::from_str(&sarif).expect("json");
+    let results = sarif["runs"][0]["results"].as_array().expect("results");
+    let line = |value: &str| {
+        let result = results
+            .iter()
+            .find(|r| r["properties"]["newValue"] == value);
+        result.map(|r| r["locations"][0]["physicalLocation"]["region"]["startLine"].clone())
+    };
+    assert_eq!(line("https://a.example"), Some(4.into()));
+    assert_eq!(line("https://c.example"), Some(5.into()));
+
+    // Two servers were removed from the same place, and are still two results.
+    let mut fingerprints: Vec<_> = results
+        .iter()
+        .map(|r| r["partialFingerprints"]["apiDiff/v1"].to_string())
+        .collect();
+    fingerprints.sort();
+    fingerprints.dedup();
+    assert_eq!(fingerprints.len(), 4);
 }

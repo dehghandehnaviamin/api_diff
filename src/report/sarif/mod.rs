@@ -1,9 +1,12 @@
 use crate::diff::{Change, DiffReport, Severity};
 use crate::errors::Result;
+use crate::parser::{locate::Locator, ParsedSpec};
 use serde_json::{json, Value};
 use std::path::{Component, Path};
 
-pub fn render(report: &DiffReport) -> Result<String> {
+/// Renders a report with every result placed in `new`, the new specification.
+pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
+    let locator = new.locator();
     let reported: Vec<_> = report
         .changes
         .iter()
@@ -13,7 +16,7 @@ pub fn render(report: &DiffReport) -> Result<String> {
     // One rule per kind of change, described by the first result that uses it.
     let mut rules: Vec<(String, &Change)> = Vec::new();
     for change in &reported {
-        let id = rule_id(&change.title);
+        let id = rule_id(change);
         if !rules.iter().any(|(known, _)| *known == id) {
             rules.push((id, change));
         }
@@ -22,16 +25,18 @@ pub fn render(report: &DiffReport) -> Result<String> {
     let results: Vec<_> = reported
         .iter()
         .map(|change| {
-            let id = rule_id(&change.title);
+            let id = rule_id(change);
             json!({
                 "ruleIndex": rules.iter().position(|(known, _)| *known == id),
                 "ruleId": id,
                 "level": level(change.severity),
                 "message": { "text": message(change) },
-                "locations": [location(change)],
+                "locations": [location(change, new, locator.as_ref())],
                 // Lines move when a file is edited, so results are matched by what changed.
                 "partialFingerprints": {
-                    "apiDiff/v1": format!("{}:{}", rule_id(&change.title), change.path),
+                    "apiDiff/v1": json!([
+                        rule_id(change), change.path, change.old_value, change.new_value,
+                    ]).to_string(),
                 },
                 "properties": {
                     "severity": change.severity.label(),
@@ -76,14 +81,18 @@ pub fn render(report: &DiffReport) -> Result<String> {
         .map_err(|e| crate::errors::ApiDiffError::Report(e.to_string()))
 }
 
-/// `Parameter became required` is `parameter-became-required`.
-fn rule_id(title: &str) -> String {
-    let words = title.split(|c: char| !c.is_ascii_alphanumeric());
-    words
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join("-")
+/// `Property removed` in a schema is `schema/property-removed`. Some titles are shared by
+/// several categories, which need rules of their own.
+fn rule_id(change: &Change) -> String {
+    let slug = |text: &str| {
+        let words = text.split(|c: char| !c.is_ascii_alphanumeric());
+        words
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+            .join("-")
+    };
+    format!("{}/{}", slug(change.category.label()), slug(&change.title))
 }
 
 fn level(severity: Severity) -> &'static str {
@@ -105,16 +114,14 @@ fn message(change: &Change) -> String {
     )
 }
 
-fn location(change: &Change) -> Value {
+fn location(change: &Change, new: &ParsedSpec, locator: Option<&Locator>) -> Value {
     let mut location = json!({
         "logicalLocations": [{ "fullyQualifiedName": change.path }],
     });
-    if let Some(source) = &change.location {
-        location["physicalLocation"] = json!({
-            "artifactLocation": { "uri": file_uri(&source.file) },
-            "region": { "startLine": source.line },
-        });
-    }
+    location["physicalLocation"] = json!({
+        "artifactLocation": { "uri": file_uri(&new.file) },
+        "region": { "startLine": locator.map_or(1, |locator| locator.line(change)) },
+    });
     location
 }
 
@@ -163,17 +170,5 @@ mod tests {
             "api/v1%20%232.yaml"
         );
         assert_eq!(file_uri(Path::new("../a.yaml")), "../a.yaml");
-    }
-
-    #[test]
-    fn rule_ids_are_slugs() {
-        assert_eq!(
-            rule_id("Parameter became required"),
-            "parameter-became-required"
-        );
-        assert_eq!(
-            rule_id("oneOf branch count changed"),
-            "oneof-branch-count-changed"
-        );
     }
 }

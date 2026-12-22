@@ -133,13 +133,13 @@ fn compares_with_a_git_revision_and_places_sarif_results() {
         .as_array()
         .and_then(|all| {
             all.iter()
-                .find(|r| r["ruleId"] == "parameter-became-required")
+                .find(|r| r["ruleId"] == "parameter/parameter-became-required")
         })
         .expect("result");
     let rule = result["ruleIndex"].as_u64().expect("index") as usize;
     assert_eq!(
         run_result["tool"]["driver"]["rules"][rule]["id"],
-        "parameter-became-required"
+        "parameter/parameter-became-required"
     );
 
     let place = &result["locations"][0]["physicalLocation"];

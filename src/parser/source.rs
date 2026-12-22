@@ -32,8 +32,8 @@ impl Source {
         let Some((revision, path)) = arg.to_str().and_then(|arg| arg.split_once(':')) else {
             return file();
         };
-        // One letter before the colon is a Windows drive.
-        if arg.exists() || revision.len() == 1 || path.is_empty() {
+        let drive = revision.len() == 1 && (cfg!(windows) || path.starts_with(['/', '\\']));
+        if arg.exists() || drive || path.is_empty() {
             return file();
         }
         if path.starts_with("//") {
@@ -50,7 +50,7 @@ impl Source {
         // Like git, take the path from the root of the repository unless it says otherwise.
         let path = if path.starts_with("./") || path.starts_with("../") {
             let prefix = git(&["rev-parse", "--show-prefix"])?;
-            normalize(&format!("{}{path}", prefix.trim_end()))
+            normalize(&format!("{}{path}", prefix.trim_end_matches('\n')))
         } else {
             normalize(path)
         };
@@ -134,6 +134,9 @@ mod tests {
             parse("origin/main:api/x/../a.yaml").expect("git"),
             git("origin/main", "api/a.yaml")
         );
+        if !cfg!(windows) {
+            assert_eq!(parse("v:a.yaml").expect("git"), git("v", "a.yaml"));
+        }
         // An empty revision is the staged version.
         assert_eq!(parse(":a.yaml").expect("git"), git("", "a.yaml"));
     }

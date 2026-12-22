@@ -13,6 +13,10 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, ParsedSpec>> {
 
 pub fn get_or_parse(path: &Path) -> crate::errors::Result<ParsedSpec> {
     let source = Source::from_arg(path)?;
+    // What a revision names can change, and depends on the repository.
+    if !matches!(source, Source::File(_)) {
+        return crate::parser::parse_source(&source);
+    }
     let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if let Ok(guard) = cache().lock() {
         if let Some(spec) = guard.get(&key) {

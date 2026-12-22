@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `api_diff.toml` that is invalid or has unknown settings is an error; it used to be ignored
   without notice when found in the working directory
 - Rust API: `Config::discover` returns a `Result`, and the theme in `ThemeConfig` and
-  `OutputOptions` is a `theme::Theme`; `ParsedSpec` and `Change` have new fields
+  `OutputOptions` is a `theme::Theme`; `ParsedSpec` has new fields, and the SARIF functions
+  need the new specification
 
 ### Fixed
 

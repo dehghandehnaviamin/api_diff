@@ -1,6 +1,9 @@
 //! Finds the line of a specification that a reported change is about.
 
+use crate::diff::Change;
 use crate::utils::normalize_path;
+use std::collections::HashMap;
+use std::rc::Rc;
 use yaml_rust2::parser::{Event, Parser};
 
 /// A parsed document that remembers where everything is. JSON is read as YAML.
@@ -13,20 +16,20 @@ struct Node {
 #[derive(Debug, Clone)]
 enum Content {
     Scalar(String),
-    Sequence(Vec<Node>),
+    Sequence(Vec<Rc<Node>>),
     /// Keys with the line each one is on, which is not always the line of its value.
-    Mapping(Vec<(String, usize, Node)>),
+    Mapping(Vec<(String, usize, Rc<Node>)>),
 }
 
 impl Node {
-    fn entries(&self) -> &[(String, usize, Node)] {
+    fn entries(&self) -> &[(String, usize, Rc<Node>)] {
         match &self.content {
             Content::Mapping(entries) => entries,
             _ => &[],
         }
     }
 
-    fn items(&self) -> &[Node] {
+    fn items(&self) -> &[Rc<Node>] {
         match &self.content {
             Content::Sequence(items) => items,
             _ => &[],
@@ -42,7 +45,7 @@ impl Node {
 
     fn get(&self, key: &str) -> Option<&Node> {
         let mut entries = self.entries().iter();
-        entries.find(|(k, _, _)| k == key).map(|(_, _, v)| v)
+        entries.find(|(k, _, _)| k == key).map(|(_, _, v)| &**v)
     }
 
     fn text_at(&self, key: &str) -> Option<&str> {
@@ -53,7 +56,7 @@ impl Node {
 /// Line numbers of a specification.
 #[derive(Debug, Clone)]
 pub struct Locator {
-    root: Node,
+    root: Rc<Node>,
 }
 
 /// A position while following a change path: the innermost known node and its line.
@@ -69,13 +72,30 @@ impl Locator {
         Some(Self { root })
     }
 
-    /// The 1-based line for a change path. Something that is not in the document, such as a
-    /// removed property, is placed at the closest parent that is.
-    pub fn line(&self, path: &str) -> usize {
-        let root = Cursor {
+    /// The 1-based line of a change. Something that is not in the document, such as a removed
+    /// property, is placed at the closest parent that is.
+    pub fn line(&self, change: &Change) -> usize {
+        if change.path == "servers" {
+            // Servers have no names, so the path does not say which one it is.
+            let servers = self.enter(self.root(), "servers");
+            let is_changed = |server: &Node| {
+                let url = server.text_at("url");
+                url.is_some() && url == change.new_value.as_deref()
+            };
+            return self.item(servers, is_changed).line;
+        }
+        self.line_of(&change.path)
+    }
+
+    fn root(&self) -> Cursor<'_> {
+        Cursor {
             node: &self.root,
             line: self.root.line,
-        };
+        }
+    }
+
+    fn line_of(&self, path: &str) -> usize {
+        let root = self.root();
         if path.starts_with('/') {
             return self.endpoint(root, path).line;
         }
@@ -259,30 +279,42 @@ impl Locator {
     /// Moves to the target of a `$ref` within the document. Anything else stays put.
     fn follow<'a>(&'a self, start: Cursor<'a>) -> Cursor<'a> {
         let mut cursor = start;
-        // Longer chains are cycles in practice.
-        for _ in 0..32 {
-            let Some(pointer) = cursor
-                .node
-                .text_at("$ref")
-                .and_then(|r| r.strip_prefix("#/"))
-            else {
-                break;
-            };
-            let mut target = Cursor {
-                node: &self.root,
-                line: self.root.line,
-            };
-            for token in pointer.split('/') {
-                let key = crate::diff::resolve::decode_pointer_token(token);
-                let mut entries = target.node.entries().iter();
-                match entries.find(|(k, _, _)| *k == key) {
-                    Some((_, line, node)) => target = Cursor { node, line: *line },
-                    None => return cursor,
-                }
+        let mut seen = Vec::new();
+        while let Some(pointer) = cursor
+            .node
+            .text_at("$ref")
+            .and_then(|r| r.strip_prefix("#/"))
+        {
+            if seen.contains(&pointer) {
+                return start;
             }
-            cursor = target;
+            seen.push(pointer);
+            match self.at(pointer) {
+                Some(target) => cursor = target,
+                None => break,
+            }
         }
         cursor
+    }
+
+    /// The target of a JSON Pointer, given without its leading slash.
+    fn at(&self, pointer: &str) -> Option<Cursor<'_>> {
+        let mut cursor = self.root();
+        for token in pointer.split('/') {
+            let key = crate::diff::resolve::decode_pointer_token(token);
+            let mut entries = cursor.node.entries().iter();
+            cursor = match entries.find(|(k, _, _)| *k == key) {
+                Some((_, line, node)) => Cursor { node, line: *line },
+                None => {
+                    let node = cursor.node.items().get(key.parse::<usize>().ok()?)?;
+                    Cursor {
+                        node,
+                        line: node.line,
+                    }
+                }
+            };
+        }
+        Some(cursor)
     }
 }
 
@@ -318,67 +350,71 @@ fn longest_key<'a, 'p>(
         .min_by_key(|(_, rest)| rest.len())
 }
 
-fn build(content: &str) -> Option<Node> {
+fn build(content: &str) -> Option<Rc<Node>> {
     /// A collection that is still being read, with the pending key of a mapping.
     struct Open {
         node: Node,
         key: Option<(String, usize)>,
+        anchor: usize,
     }
 
     let mut parser = Parser::new_from_str(content);
     let mut open: Vec<Open> = Vec::new();
+    // Anchor 0 stands for no anchor. Aliases share the node they refer to.
+    let mut anchors: HashMap<usize, Rc<Node>> = HashMap::new();
     loop {
         let (event, mark) = parser.next_token().ok()?;
-        let content = match event {
-            Event::Scalar(text, ..) => Content::Scalar(text),
-            // Anchors are rare in specifications; their contents are not expanded.
-            Event::Alias(_) => Content::Scalar(String::new()),
-            Event::SequenceStart(..) | Event::MappingStart(..) => {
-                let content = if matches!(event, Event::SequenceStart(..)) {
-                    Content::Sequence(Vec::new())
-                } else {
-                    Content::Mapping(Vec::new())
-                };
+        let line = mark.line();
+        let (node, anchor) = match event {
+            Event::Scalar(text, _, anchor, _) => {
+                let content = Content::Scalar(text);
+                (Rc::new(Node { line, content }), anchor)
+            }
+            Event::Alias(anchor) => (Rc::clone(anchors.get(&anchor)?), 0),
+            Event::SequenceStart(anchor, _) => {
+                let content = Content::Sequence(Vec::new());
+                let node = Node { line, content };
                 open.push(Open {
-                    node: Node {
-                        line: mark.line(),
-                        content,
-                    },
+                    node,
                     key: None,
+                    anchor,
+                });
+                continue;
+            }
+            Event::MappingStart(anchor, _) => {
+                let content = Content::Mapping(Vec::new());
+                let node = Node { line, content };
+                open.push(Open {
+                    node,
+                    key: None,
+                    anchor,
                 });
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => {
-                let node = open.pop()?.node;
-                match open.last_mut() {
-                    Some(parent) => {
-                        attach(&mut parent.node, &mut parent.key, node);
-                        continue;
-                    }
-                    None => return Some(node),
-                }
+                let closed = open.pop()?;
+                (Rc::new(closed.node), closed.anchor)
             }
             Event::StreamEnd => return None,
             _ => continue,
         };
-        let node = Node {
-            line: mark.line(),
-            content,
-        };
+        if anchor != 0 {
+            anchors.insert(anchor, Rc::clone(&node));
+        }
         match open.last_mut() {
-            Some(parent) => attach(&mut parent.node, &mut parent.key, node),
+            Some(parent) => attach(&mut parent.node, &mut parent.key, node, line),
             None => return Some(node),
         }
     }
 }
 
 /// Adds a finished node to its parent. In a mapping, every other node is a key.
-fn attach(parent: &mut Node, key: &mut Option<(String, usize)>, node: Node) {
+fn attach(parent: &mut Node, key: &mut Option<(String, usize)>, node: Rc<Node>, line: usize) {
     match &mut parent.content {
         Content::Sequence(items) => items.push(node),
         Content::Mapping(entries) => match key.take() {
             Some((name, line)) => entries.push((name, line, node)),
-            None => *key = Some((node.text().unwrap_or_default().to_string(), node.line)),
+            None => *key = Some((node.text().unwrap_or_default().to_string(), line)),
         },
         Content::Scalar(_) => {}
     }
@@ -472,7 +508,7 @@ components:
             ("components.schemas.Pet.gone", 38),
             ("components.schemas.Gone", 37),
         ] {
-            assert_eq!(locator.line(path), line, "{path}");
+            assert_eq!(locator.line_of(path), line, "{path}");
         }
     }
 
@@ -482,6 +518,36 @@ components:
             "{\n\t\"components\": {\n\t\t\"schemas\": {\n\t\t\t\"A\": { \"$ref\": \"#/components/schemas/B\" },\n\t\t\t\"B\": { \"$ref\": \"#/components/schemas/A\" }\n\t\t}\n\t}\n}",
         )
         .expect("locator");
-        assert_eq!(locator.line("components.schemas.A.x"), 4);
+        assert_eq!(locator.line_of("components.schemas.A.x"), 4);
+    }
+
+    #[test]
+    fn follows_aliases_list_items_and_long_reference_chains() {
+        let mut spec = String::from(
+            r##"components:
+  schemas:
+    Base:
+      allOf:
+        - type: object
+        - &shared
+          type: object
+          properties:
+            name: { type: string }
+    Alias: *shared
+    Item: { $ref: "#/components/schemas/Base/allOf/1" }
+"##,
+        );
+        for i in 0..50 {
+            spec.push_str(&format!(
+                "    C{i}: {{ $ref: '#/components/schemas/C{}' }}\n",
+                i + 1
+            ));
+        }
+        spec.push_str("    C50: { $ref: '#/components/schemas/Item' }\n");
+        let locator = Locator::new(&spec).expect("locator");
+        for schema in ["Base.allOf[1]", "Alias", "Item", "C0"] {
+            let path = format!("components.schemas.{schema}.name");
+            assert_eq!(locator.line_of(&path), 9, "{path}");
+        }
     }
 }
