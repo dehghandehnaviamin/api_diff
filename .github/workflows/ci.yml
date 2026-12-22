@@ -39,6 +39,42 @@ jobs:
           test "$status" -eq 1
           test -s report.html
 
+  action:
+    name: GitHub Action
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build && echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - name: Unchanged on this pull request
+        uses: ./
+        with:
+          version: installed
+          spec: examples/specs/petstore-v1.yaml
+          comment: false
+      - name: Breaking changes
+        id: breaking
+        continue-on-error: true
+        uses: ./
+        with:
+          version: installed
+          old: HEAD:examples/specs/petstore-v1.yaml
+          spec: examples/specs/petstore-v2.yaml
+          sarif: api_diff.sarif
+          comment: false
+      - name: Check the result
+        env:
+          OUTCOME: ${{ steps.breaking.outcome }}
+          BUMP: ${{ steps.breaking.outputs.version-bump }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$BUMP" = MAJOR
+          test -s api_diff.sarif
+          bash -n action/*.sh packaging/*.sh
+          shellcheck action/*.sh packaging/*.sh
+
   msrv:
     name: Minimum Rust version
     runs-on: ubuntu-latest

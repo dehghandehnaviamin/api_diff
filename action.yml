@@ -1,0 +1,67 @@
+name: api_diff
+description: Find breaking changes in an OpenAPI specification and report them on the pull request
+author: dehghandehnaviamin
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  spec:
+    description: Path of the specification, from the root of the repository
+    required: true
+  old:
+    description: >-
+      What to compare with: a file, or REVISION:PATH. By default, the same file on the target
+      branch of the pull request
+  fail-on:
+    description: Fail on changes of this severity or worse (breaking, likely-breaking, warning), or none
+    default: breaking
+  config:
+    description: Path of the configuration file (by default api_diff.toml, if there is one)
+  comment:
+    description: Report on the pull request as a comment that later runs update
+    default: 'true'
+  sarif:
+    description: Also write a SARIF report to this path
+  version:
+    description: >-
+      Release to use, such as v0.2.0, or "installed" to use the api_diff on the PATH. By default,
+      the version of this action, or the latest release
+  github-token:
+    description: Token for the comment. It needs the pull-requests write permission
+    default: ${{ github.token }}
+
+outputs:
+  score:
+    description: Compatibility score from 0 to 100
+    value: ${{ steps.compare.outputs.score }}
+  version-bump:
+    description: Recommended version bump (PATCH, MINOR or MAJOR)
+    value: ${{ steps.compare.outputs.version-bump }}
+  breaking:
+    description: Number of breaking changes
+    value: ${{ steps.compare.outputs.breaking }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install api_diff
+      if: inputs.version != 'installed'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: '"$GITHUB_ACTION_PATH/action/install.sh"'
+    - name: Compare specifications
+      id: compare
+      shell: bash
+      env:
+        SPEC: ${{ inputs.spec }}
+        OLD: ${{ inputs.old }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        CONFIG: ${{ inputs.config }}
+        COMMENT: ${{ inputs.comment }}
+        SARIF: ${{ inputs.sarif }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PULL_REQUEST: ${{ github.event.pull_request.number }}
+      run: '"$GITHUB_ACTION_PATH/action/compare.sh"'

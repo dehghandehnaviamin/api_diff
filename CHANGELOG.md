@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--fail-on <breaking|likely-breaking|warning>` sets which severity fails the run
 - Either specification can be read from git as `REVISION:PATH`, such as `main:openapi.yaml`
 - SARIF results point at the file and line of the change and have a rule per kind of change
+- GitHub Action that compares with the target branch and comments on the pull request
+- Install with `cargo binstall`, Homebrew, or the `ghcr.io/dehghandehnaviamin/api_diff` image
+- Linux ARM64 binaries
 - The `theme.default` and `rules.treat_likely_breaking_as_breaking` settings now work
 
 ### Changed
@@ -23,8 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OutputOptions` is a `theme::Theme`; `ParsedSpec` has new fields, and the SARIF functions
   need the new specification
 
+- Linux binaries are static, so they run on any distribution
+
 ### Fixed
 
+- `@name` in a specification no longer notifies that person when the Markdown report is posted
+  on GitHub
 - Renaming a path parameter is reported as a rename instead of a removed and an added endpoint
 
 ## [0.1.0] - 2026-12-22
