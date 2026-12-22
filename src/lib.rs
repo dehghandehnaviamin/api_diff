@@ -57,7 +57,7 @@ pub fn run(cli: Cli) -> Result<i32> {
     }
 
     if let Some(path) = &cli.output.sarif {
-        crate::report::write_sarif(&report, path)?;
+        crate::report::write_sarif(&report, &new, path)?;
         if !cli.behavior.quiet {
             eprintln!("SARIF report written to {}", path.display());
         }

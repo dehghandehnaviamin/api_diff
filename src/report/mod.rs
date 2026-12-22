@@ -6,6 +6,7 @@ pub mod terminal;
 
 use crate::diff::DiffReport;
 use crate::errors::{ApiDiffError, Result};
+use crate::parser::ParsedSpec;
 use std::fs;
 use std::path::Path;
 
@@ -29,8 +30,9 @@ pub fn write_html(report: &DiffReport, path: &Path, options: ReportOptions) -> R
     write_file(path, content)
 }
 
-pub fn write_sarif(report: &DiffReport, path: &Path) -> Result<()> {
-    let content = sarif::render(report)?;
+/// `new` is the new specification, which results are placed in.
+pub fn write_sarif(report: &DiffReport, new: &ParsedSpec, path: &Path) -> Result<()> {
+    let content = sarif::render(report, new)?;
     write_file(path, content)
 }
 

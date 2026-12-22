@@ -130,7 +130,7 @@ pub fn component_name(reference: &str, section: &str) -> Option<String> {
 }
 
 /// Decodes the JSON Pointer escapes (RFC 6901): `~1` is `/` and `~0` is `~`.
-fn decode_pointer_token(token: &str) -> String {
+pub(crate) fn decode_pointer_token(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }
 

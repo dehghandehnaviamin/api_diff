@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `--fail-on <breaking|likely-breaking|warning>` sets which severity fails the run
+- Either specification can be read from git as `REVISION:PATH`, such as `main:openapi.yaml`
+- SARIF results point at the file and line of the change and have a rule per kind of change
 - The `theme.default` and `rules.treat_likely_breaking_as_breaking` settings now work
 
 ### Changed
@@ -18,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `api_diff.toml` that is invalid or has unknown settings is an error; it used to be ignored
   without notice when found in the working directory
 - Rust API: `Config::discover` returns a `Result`, and the theme in `ThemeConfig` and
-  `OutputOptions` is a `theme::Theme`
+  `OutputOptions` is a `theme::Theme`; `ParsedSpec` has new fields, and the SARIF functions
+  need the new specification
 
 ### Fixed
 

@@ -36,7 +36,7 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 | **Reports**                 | Console, JSON, Markdown, HTML, SARIF, CSV                                             |
 | **Terminal UI**             | ratatui-powered interface with search, filters, diff viewer, vim keys                 |
 | **HTML dashboard**          | Dark/light themes, charts, side-by-side diffs, search & filters                       |
-| **CI/CD ready**             | Exit codes, SARIF, GitHub Actions / GitLab / Azure DevOps examples                    |
+| **CI/CD ready**             | Exit codes, git revisions, SARIF, GitHub Actions / GitLab / Azure DevOps examples     |
 | **Configuration**           | `api_diff.toml` for ignore rules and severity overrides                               |
 
 
@@ -68,6 +68,16 @@ api_diff old.json new.json --fail-on-breaking
 api_diff old.yaml new.yaml --html report.html
 api_diff old.yaml new.yaml --terminal
 ```
+
+Either side can also be read from git as `REVISION:PATH`, without checking anything out:
+
+```bash
+api_diff main:openapi.yaml openapi.yaml         # what did I change since main?
+api_diff v1.0.0:openapi.yaml v2.0.0:openapi.yaml
+```
+
+As in git, the path starts at the root of the repository; use `main:./openapi.yaml` for the
+current directory.
 
 
 
@@ -197,17 +207,25 @@ jobs:
         run: cargo install api_diff --locked
       - name: Compare with the target branch
         run: |
-          git show "origin/$GITHUB_BASE_REF:openapi.yaml" > "$RUNNER_TEMP/base.yaml"
-          api_diff "$RUNNER_TEMP/base.yaml" openapi.yaml \
+          api_diff "origin/$GITHUB_BASE_REF:openapi.yaml" openapi.yaml \
             --markdown "$GITHUB_STEP_SUMMARY" \
-            --fail-on-breaking
+            --sarif api_diff.sarif \
+            --fail-on breaking
+      # Optional: show the changes on the lines of the specification. The job needs the
+      # `security-events: write` permission.
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: api_diff.sarif
+          category: api_diff
 ```
 
 The report appears on the run's summary page, also when the check fails. Examples for GitLab,
 Azure DevOps, and Jenkins are in [examples/ci/](examples/ci/).
 
-SARIF results carry the API path rather than a file and line, so code scanning tools may not be
-able to place them yet.
+SARIF results point at the line in the new specification, or at the closest parent when
+something was removed. Run `api_diff` from the root of the repository so that the file names
+match.
 
 ## Configuration
 

@@ -97,3 +97,66 @@ fn html_theme_comes_from_the_configuration_unless_given() {
     assert!(html(&[]).contains("data-theme=\"light\""));
     assert!(html(&["--theme", "dark"]).contains("data-theme=\"dark\""));
 }
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn compares_with_a_git_revision_and_places_sarif_results() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let api = dir.path().join("api");
+    std::fs::create_dir(&api).expect("mkdir");
+    std::fs::copy(OLD, api.join("spec.yaml")).expect("copy");
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "old"]);
+    std::fs::copy(NEW, api.join("spec.yaml")).expect("copy");
+
+    let args = ["HEAD:api/spec.yaml", "api/spec.yaml", "--sarif", "r.sarif"];
+    let output = run(
+        dir.path(),
+        &[&args[..], &["--fail-on", "breaking"]].concat(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+
+    let sarif = std::fs::read_to_string(dir.path().join("r.sarif")).expect("sarif");
+    let sarif: serde_json::Value = serde_json::from_str(&sarif).expect("json");
+    let run_result = &sarif["runs"][0];
+    let result = run_result["results"]
+        .as_array()
+        .and_then(|all| {
+            all.iter()
+                .find(|r| r["ruleId"] == "parameter/parameter-became-required")
+        })
+        .expect("result");
+    let rule = result["ruleIndex"].as_u64().expect("index") as usize;
+    assert_eq!(
+        run_result["tool"]["driver"]["rules"][rule]["id"],
+        "parameter/parameter-became-required"
+    );
+
+    let place = &result["locations"][0]["physicalLocation"];
+    assert_eq!(place["artifactLocation"]["uri"], "api/spec.yaml");
+    let line = place["region"]["startLine"].as_u64().expect("line") as usize;
+    let spec = std::fs::read_to_string(NEW).expect("spec");
+    let line = spec.lines().nth(line - 1).expect("line");
+    assert!(line.contains("name: limit"), "{line}");
+
+    // From a subdirectory, `./` is relative to it, as in git.
+    let output = run(
+        &api,
+        &["HEAD:./spec.yaml", "spec.yaml", "--fail-on", "breaking"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+
+    let output = run(dir.path(), &["nope:api/spec.yaml", "api/spec.yaml"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("nope"));
+}

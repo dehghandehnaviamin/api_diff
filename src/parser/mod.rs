@@ -1,22 +1,42 @@
+pub mod locate;
+pub mod source;
+
 use crate::errors::{ApiDiffError, Result};
 use crate::utils::detect_format;
+use locate::Locator;
 use openapiv3::OpenAPI;
-use std::fs;
+use source::Source;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct ParsedSpec {
+    /// How the specification was named, for messages.
     pub path: PathBuf,
+    /// The file it was read from, without a git revision.
+    pub file: PathBuf,
+    /// The text it was read from.
+    pub content: String,
     pub raw_version: String,
     pub spec: OpenAPI,
 }
 
+impl ParsedSpec {
+    /// Line numbers for this specification. Building it parses the text again, so do it once
+    /// and only when lines are needed.
+    pub fn locator(&self) -> Option<Locator> {
+        Locator::new(&self.content)
+    }
+}
+
+/// Reads a specification from a path or a git `REVISION:PATH`.
 pub fn parse_file(path: &Path) -> Result<ParsedSpec> {
-    let content = fs::read_to_string(path).map_err(|source| ApiDiffError::IoRead {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    parse_content(path, &content)
+    parse_source(&Source::from_arg(path)?)
+}
+
+pub fn parse_source(source: &Source) -> Result<ParsedSpec> {
+    let mut spec = parse_content(Path::new(&source.to_string()), &source.read()?)?;
+    spec.file = source.path().to_path_buf();
+    Ok(spec)
 }
 
 pub fn parse_content(path: &Path, content: &str) -> Result<ParsedSpec> {
@@ -60,6 +80,8 @@ pub fn parse_content(path: &Path, content: &str) -> Result<ParsedSpec> {
 
     Ok(ParsedSpec {
         path: path.to_path_buf(),
+        file: path.to_path_buf(),
+        content: content.to_string(),
         raw_version,
         spec,
     })
