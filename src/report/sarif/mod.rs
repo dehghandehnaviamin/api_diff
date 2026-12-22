@@ -50,7 +50,7 @@ pub fn render(report: &DiffReport) -> Result<String> {
                 "driver": {
                     "name": "api_diff",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "informationUri": "https://github.com/api-diff/api_diff",
+                    "informationUri": "https://github.com/dehghandehnaviamin/api_diff",
                     "rules": [{
                         "id": "API-BREAKING",
                         "name": "API Breaking Change",

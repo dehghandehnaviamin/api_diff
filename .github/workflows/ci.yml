@@ -34,7 +34,21 @@ jobs:
             examples/specs/petstore-v1.yaml \
             examples/specs/petstore-v2.yaml \
             --html report.html \
-            --fail-on-breaking || true
+            --fail-on-breaking && status=0 || status=$?
+          # The examples contain breaking changes: 0 means they were missed, 2 is an error.
+          test "$status" -eq 1
+          test -s report.html
+
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --all-targets
 
   audit:
     name: Security Audit
@@ -42,5 +56,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install cargo-audit
+      - run: cargo install cargo-audit --locked
       - run: cargo audit

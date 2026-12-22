@@ -5,7 +5,7 @@ Thank you for helping make API compatibility analysis better for everyone.
 ## Getting Started
 
 ```bash
-git clone https://github.com/api-diff/api_diff.git
+git clone https://github.com/dehghandehnaviamin/api_diff.git
 cd api_diff
 cargo build
 cargo test
@@ -14,7 +14,7 @@ cargo run -- examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml --t
 
 ## Development Guidelines
 
-- Target **Rust stable**
+- Target **Rust stable** (minimum supported version: 1.88)
 - Run `cargo fmt` before committing
 - Ensure `cargo clippy -- -D warnings` passes
 - Avoid `unwrap()` in production code paths

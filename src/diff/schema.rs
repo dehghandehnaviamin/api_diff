@@ -2,19 +2,80 @@ use crate::diff::{
     change::make_change,
     resolve::SpecRefs,
     types::{Change, ChangeCategory, ChangeKind, Severity},
+    usage::Direction,
 };
 use openapiv3::{
-    AnySchema, ArrayType, BooleanType, IntegerType, NumberType, ObjectType, ReferenceOr, Schema,
-    SchemaKind, StringType, Type,
+    AdditionalProperties, AnySchema, ArrayType, BooleanType, IntegerType, NumberType, ObjectType,
+    ReferenceOr, Schema, SchemaKind, StringType, Type, VariantOrUnknownOrEmpty,
 };
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+
+/// A schema position: written inline or referenced by name.
+#[derive(Clone, Copy)]
+enum Node<'s> {
+    Inline(&'s Schema),
+    Ref(&'s str),
+}
+
+impl<'s> From<&'s ReferenceOr<Schema>> for Node<'s> {
+    fn from(schema: &'s ReferenceOr<Schema>) -> Self {
+        match schema {
+            ReferenceOr::Item(schema) => Self::Inline(schema),
+            ReferenceOr::Reference { reference } => Self::Ref(reference),
+        }
+    }
+}
+
+impl<'s> From<&'s ReferenceOr<Box<Schema>>> for Node<'s> {
+    fn from(schema: &'s ReferenceOr<Box<Schema>>) -> Self {
+        match schema {
+            ReferenceOr::Item(schema) => Self::Inline(schema),
+            ReferenceOr::Reference { reference } => Self::Ref(reference),
+        }
+    }
+}
+
+impl<'s> Node<'s> {
+    fn label(self) -> String {
+        match self {
+            Self::Inline(schema) => schema_type_label(schema),
+            Self::Ref(reference) => reference.to_string(),
+        }
+    }
+
+    fn resolve(self, refs: &SpecRefs<'s>) -> Option<&'s Schema> {
+        match self {
+            Self::Inline(schema) => Some(schema),
+            Self::Ref(reference) => refs.resolve_schema(reference),
+        }
+    }
+}
+
+/// Which side of a range a constraint limits.
+#[derive(Clone, Copy)]
+enum Bound {
+    Lower,
+    Upper,
+}
 
 pub struct SchemaCompareCtx<'a> {
     pub old_refs: &'a SpecRefs<'a>,
     pub new_refs: &'a SpecRefs<'a>,
+    /// Pairs of differing `$ref`s already followed below the current root. Following a pair
+    /// again would only repeat its changes, or never end for recursive schemas.
+    visited: RefCell<BTreeSet<(String, String)>>,
 }
 
 impl<'a> SchemaCompareCtx<'a> {
+    pub fn new(old_refs: &'a SpecRefs<'a>, new_refs: &'a SpecRefs<'a>) -> Self {
+        Self {
+            old_refs,
+            new_refs,
+            visited: RefCell::new(BTreeSet::new()),
+        }
+    }
+
     pub fn compare_schema_refs(
         &self,
         path: &str,
@@ -23,9 +84,62 @@ impl<'a> SchemaCompareCtx<'a> {
         request: bool,
         push: &mut dyn FnMut(Change),
     ) {
-        match (old, new) {
-            (None, None) => {}
-            (Some(_), None) | (None, Some(_)) => {
+        self.visited.borrow_mut().clear();
+        self.compare_nodes(
+            path,
+            old.map(Node::from),
+            new.map(Node::from),
+            request,
+            push,
+        );
+    }
+
+    /// Compares a shared schema in every direction it is used in, reporting each change once
+    /// with its most severe verdict.
+    pub fn compare_in_directions(
+        &self,
+        path: &str,
+        old: &ReferenceOr<Schema>,
+        new: &ReferenceOr<Schema>,
+        directions: &[Direction],
+        push: &mut dyn FnMut(Change),
+    ) {
+        let mut merged: Vec<Change> = Vec::new();
+        for direction in directions {
+            let request = *direction == Direction::Request;
+            self.compare_schema_refs(path, Some(old), Some(new), request, &mut |change| {
+                let same = merged.iter_mut().find(|c| {
+                    c.path == change.path
+                        && c.title == change.title
+                        && c.old_value == change.old_value
+                        && c.new_value == change.new_value
+                });
+                match same {
+                    None => merged.push(change),
+                    Some(known)
+                        if change.severity.score_penalty() > known.severity.score_penalty() =>
+                    {
+                        *known = change;
+                    }
+                    Some(_) => {}
+                }
+            });
+        }
+        merged.into_iter().for_each(push);
+    }
+
+    fn compare_nodes(
+        &self,
+        path: &str,
+        old: Option<Node<'_>>,
+        new: Option<Node<'_>>,
+        request: bool,
+        push: &mut dyn FnMut(Change),
+    ) {
+        let (old, new) = match (old, new) {
+            (None, None) => return,
+            (Some(old), Some(new)) => (old, new),
+            (old, new) => {
                 push(make_change(
                     Severity::LikelyBreaking,
                     ChangeCategory::Schema,
@@ -33,93 +147,61 @@ impl<'a> SchemaCompareCtx<'a> {
                     path,
                     "Schema presence changed",
                     "Schema was added or removed at this location.",
-                    old.map(schema_ref_label),
-                    new.map(schema_ref_label),
+                    old.map(Node::label),
+                    new.map(Node::label),
                     "Structural changes may break clients.",
                     "Review schema changes carefully.",
                     vec!["schema".into()],
                 ));
+                return;
             }
-            (Some(old_ref), Some(new_ref)) => {
-                if let (ReferenceOr::Item(old_s), ReferenceOr::Item(new_s)) = (old_ref, new_ref) {
-                    self.compare_schemas_deep(path, old_s, new_s, request, push);
-                    return;
-                }
-                if same_reference(old_ref, new_ref) {
-                    return;
-                }
+        };
 
-                let mut visiting = BTreeSet::new();
-                let old_schema = match old_ref {
-                    ReferenceOr::Item(schema) => Some(schema),
-                    ReferenceOr::Reference { .. } => {
-                        self.old_refs.schema_from_ref(old_ref, &mut visiting)
-                    }
-                };
-                let mut visiting_new = BTreeSet::new();
-                let new_schema = match new_ref {
-                    ReferenceOr::Item(schema) => Some(schema),
-                    ReferenceOr::Reference { .. } => {
-                        self.new_refs.schema_from_ref(new_ref, &mut visiting_new)
-                    }
-                };
-
-                match (old_schema, new_schema) {
-                    (Some(old_s), Some(new_s)) => {
-                        self.compare_schemas_deep(path, old_s, new_s, request, push);
-                    }
-                    _ => {
-                        if reference_string(old_ref) != reference_string(new_ref) {
-                            push(make_change(
-                                Severity::Warning,
-                                ChangeCategory::Schema,
-                                ChangeKind::Modified,
-                                path,
-                                "Schema reference changed",
-                                "The $ref target changed.",
-                                reference_string(old_ref),
-                                reference_string(new_ref),
-                                "May indicate incompatible model swap.",
-                                "Verify referenced schema compatibility.",
-                                vec!["schema".into(), "reference".into()],
-                            ));
-                        }
-                    }
-                }
+        let (old_schema, new_schema) = (old.resolve(self.old_refs), new.resolve(self.new_refs));
+        if let (Node::Ref(old_ref), Node::Ref(new_ref)) = (old, new) {
+            // A shared component is compared once, on its own, not at every use.
+            if old_ref == new_ref {
+                return;
             }
+            let pair = (old_ref.to_string(), new_ref.to_string());
+            if !self.visited.borrow_mut().insert(pair) {
+                return;
+            }
+        }
+
+        match (old_schema, new_schema) {
+            (Some(old), Some(new)) => self.compare_schemas_deep(path, old, new, request, push),
+            _ => push(unverifiable_reference(
+                ChangeCategory::Schema,
+                path,
+                old.label(),
+                new.label(),
+            )),
         }
     }
 
-    pub fn compare_box_schema_refs(
-        &self,
-        path: &str,
-        old: Option<&ReferenceOr<Box<Schema>>>,
-        new: Option<&ReferenceOr<Box<Schema>>>,
+    /// Whether a property takes part in this direction: `readOnly` ones are never sent by
+    /// clients and `writeOnly` ones are never returned.
+    fn property_applies(
+        refs: &SpecRefs<'_>,
+        property: Option<&ReferenceOr<Box<Schema>>>,
         request: bool,
-        push: &mut dyn FnMut(Change),
-    ) {
-        let old_unboxed = old.map(|r| match r {
-            ReferenceOr::Reference { reference } => ReferenceOr::Reference {
-                reference: reference.clone(),
-            },
-            ReferenceOr::Item(s) => ReferenceOr::Item(s.as_ref().clone()),
-        });
-        let new_unboxed = new.map(|r| match r {
-            ReferenceOr::Reference { reference } => ReferenceOr::Reference {
-                reference: reference.clone(),
-            },
-            ReferenceOr::Item(s) => ReferenceOr::Item(s.as_ref().clone()),
-        });
-        self.compare_schema_refs(
-            path,
-            old_unboxed.as_ref(),
-            new_unboxed.as_ref(),
-            request,
-            push,
-        );
+    ) -> bool {
+        let schema = match property {
+            Some(ReferenceOr::Item(schema)) => Some(schema.as_ref()),
+            Some(ReferenceOr::Reference { reference }) => refs.resolve_schema(reference),
+            None => None,
+        };
+        schema.is_none_or(|schema| {
+            if request {
+                !schema.schema_data.read_only
+            } else {
+                !schema.schema_data.write_only
+            }
+        })
     }
 
-    pub fn compare_schemas_deep(
+    fn compare_schemas_deep(
         &self,
         path: &str,
         old: &Schema,
@@ -143,10 +225,10 @@ impl<'a> SchemaCompareCtx<'a> {
                 compare_composition(self, path, "anyOf", old_items, new_items, request, push);
             }
             (SchemaKind::Not { not: old_not }, SchemaKind::Not { not: new_not }) => {
-                self.compare_schema_refs(
+                self.compare_nodes(
                     &format!("{path}.not"),
-                    Some(old_not.as_ref()),
-                    Some(new_not.as_ref()),
+                    Some(old_not.as_ref().into()),
+                    Some(new_not.as_ref().into()),
                     request,
                     push,
                 );
@@ -169,9 +251,42 @@ impl<'a> SchemaCompareCtx<'a> {
                     vec!["schema".into()],
                 ));
             }
-            _ => {}
+            // Same declared type, but one side also uses keywords from outside that type
+            // (an object that gained `allOf`, for example).
+            (old_kind, new_kind) => {
+                compare_any_schema(
+                    self,
+                    path,
+                    &as_any_schema(old_kind),
+                    &as_any_schema(new_kind),
+                    request,
+                    push,
+                );
+            }
         }
     }
+}
+
+/// A change behind a reference that cannot be resolved, so its effect is unknown.
+pub(crate) fn unverifiable_reference(
+    category: ChangeCategory,
+    path: &str,
+    old: String,
+    new: String,
+) -> Change {
+    make_change(
+        Severity::LikelyBreaking,
+        category,
+        ChangeKind::Modified,
+        path,
+        "Reference changed",
+        "The $ref target changed and could not be resolved for comparison.",
+        Some(old),
+        Some(new),
+        "The change may be incompatible; its contents were not compared.",
+        "Bundle external references into one file so they can be compared.",
+        vec!["reference".into()],
+    )
 }
 
 fn compare_schema_metadata(
@@ -182,9 +297,9 @@ fn compare_schema_metadata(
     push: &mut dyn FnMut(Change),
 ) {
     if old.schema_data.nullable != new.schema_data.nullable {
-        let became_stricter = request && !new.schema_data.nullable;
+        let breaking = request != new.schema_data.nullable;
         push(make_change(
-            if became_stricter {
+            if breaking {
                 Severity::Breaking
             } else {
                 Severity::Safe
@@ -196,12 +311,12 @@ fn compare_schema_metadata(
             "Schema nullable property changed.",
             Some(old.schema_data.nullable.to_string()),
             Some(new.schema_data.nullable.to_string()),
-            if became_stricter {
-                "Null values previously accepted may now be rejected."
-            } else {
-                "Relaxing nullability improves compatibility."
+            match (breaking, request) {
+                (true, true) => "Null values previously accepted may now be rejected.",
+                (true, false) => "Clients may receive null where a value was guaranteed.",
+                (false, _) => "Existing clients are unaffected.",
             },
-            "Avoid tightening nullability on requests.",
+            "Avoid rejecting null in requests or introducing it in responses.",
             vec!["schema".into()],
         ));
     }
@@ -310,19 +425,23 @@ fn compare_string_type(
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
-    if old.format != new.format {
-        compare_field_change(
-            path,
-            "format",
-            Some(format!("{:?}", old.format)),
-            Some(format!("{:?}", new.format)),
-            request,
-            push,
-        );
-    }
+    compare_format(
+        path,
+        format_name(&old.format),
+        format_name(&new.format),
+        request,
+        push,
+    );
     compare_optional_field(path, "pattern", &old.pattern, &new.pattern, request, push);
-    compare_optional_field(path, "minLength", &old.min_length, &new.min_length, request, push);
-    compare_optional_field(path, "maxLength", &old.max_length, &new.max_length, request, push);
+    compare_length(
+        path,
+        old.min_length,
+        new.min_length,
+        old.max_length,
+        new.max_length,
+        request,
+        push,
+    );
     compare_enum_values(path, &old.enumeration, &new.enumeration, request, push);
 }
 
@@ -333,6 +452,13 @@ fn compare_number_type(
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
+    compare_format(
+        path,
+        format_name(&old.format),
+        format_name(&new.format),
+        request,
+        push,
+    );
     compare_numeric_constraints(
         path,
         old.minimum,
@@ -358,6 +484,13 @@ fn compare_integer_type(
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
+    compare_format(
+        path,
+        format_name(&old.format),
+        format_name(&new.format),
+        request,
+        push,
+    );
     let old_min = old.minimum.map(|v| v as f64);
     let new_min = new.minimum.map(|v| v as f64);
     let old_max = old.maximum.map(|v| v as f64);
@@ -400,15 +533,31 @@ fn compare_array_type(
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
-    ctx.compare_box_schema_refs(
+    ctx.compare_nodes(
         &format!("{path}.items"),
-        old.items.as_ref(),
-        new.items.as_ref(),
+        old.items.as_ref().map(Node::from),
+        new.items.as_ref().map(Node::from),
         request,
         push,
     );
-    compare_optional_field(path, "minItems", &old.min_items, &new.min_items, request, push);
-    compare_optional_field(path, "maxItems", &old.max_items, &new.max_items, request, push);
+    compare_bound(
+        path,
+        "minItems",
+        old.min_items,
+        new.min_items,
+        Bound::Lower,
+        request,
+        push,
+    );
+    compare_bound(
+        path,
+        "maxItems",
+        old.max_items,
+        new.max_items,
+        Bound::Upper,
+        request,
+        push,
+    );
     if old.unique_items != new.unique_items {
         push(make_change(
             Severity::Warning,
@@ -436,9 +585,22 @@ fn compare_object_type(
 ) {
     let old_props: BTreeSet<_> = old.properties.keys().cloned().collect();
     let new_props: BTreeSet<_> = new.properties.keys().cloned().collect();
+    let old_applies = |name: &str| {
+        SchemaCompareCtx::property_applies(ctx.old_refs, old.properties.get(name), request)
+    };
+    let new_applies = |name: &str| {
+        SchemaCompareCtx::property_applies(ctx.new_refs, new.properties.get(name), request)
+    };
+    let rejects_unknown = matches!(
+        new.additional_properties,
+        Some(AdditionalProperties::Any(false))
+    );
 
     for removed in old_props.difference(&new_props) {
-        let severity = if request {
+        if !old_applies(removed) {
+            continue;
+        }
+        let severity = if request && !rejects_unknown {
             Severity::Safe
         } else {
             Severity::Breaking
@@ -452,7 +614,9 @@ fn compare_object_type(
             &format!("Field \"{removed}\" was removed."),
             Some(removed.clone()),
             None,
-            if request {
+            if request && rejects_unknown {
+                "Clients still sending this field will be rejected."
+            } else if request {
                 "Servers ignoring unknown fields remain compatible."
             } else {
                 "Clients expecting this property may fail deserialization."
@@ -463,6 +627,9 @@ fn compare_object_type(
     }
 
     for added in new_props.difference(&old_props) {
+        if !new_applies(added) {
+            continue;
+        }
         let required = new.required.contains(added);
         let severity = if request && required {
             Severity::Breaking
@@ -492,17 +659,23 @@ fn compare_object_type(
     let new_required: BTreeSet<_> = new.required.iter().cloned().collect();
 
     for prop in old_props.intersection(&new_props) {
-        ctx.compare_box_schema_refs(
+        if !old_applies(prop) && !new_applies(prop) {
+            continue;
+        }
+        ctx.compare_nodes(
             &format!("{path}.{prop}"),
-            old.properties.get(prop),
-            new.properties.get(prop),
+            old.properties.get(prop).map(Node::from),
+            new.properties.get(prop).map(Node::from),
             request,
             push,
         );
     }
 
+    // A property that was itself added or removed is already reported above. Names missing
+    // from `properties` still count: they are usually declared in a sibling `allOf` branch.
     for newly_required in new_required.difference(&old_required) {
-        if new_props.contains(newly_required.as_str()) {
+        let added = new_props.contains(newly_required) && !old_props.contains(newly_required);
+        if !added && new_applies(newly_required) {
             push(make_change(
                 if request {
                     Severity::Breaking
@@ -528,9 +701,14 @@ fn compare_object_type(
     }
 
     for newly_optional in old_required.difference(&new_required) {
-        if old_props.contains(newly_optional.as_str()) {
+        let removed = old_props.contains(newly_optional) && !new_props.contains(newly_optional);
+        if !removed && old_applies(newly_optional) {
             push(make_change(
-                Severity::Safe,
+                if request {
+                    Severity::Safe
+                } else {
+                    Severity::Breaking
+                },
                 ChangeCategory::Schema,
                 ChangeKind::Modified,
                 &format!("{path}.{newly_optional}"),
@@ -538,26 +716,32 @@ fn compare_object_type(
                 "A property is no longer required.",
                 Some("required".into()),
                 Some("optional".into()),
-                "Relaxing requirements improves compatibility.",
-                "No action required.",
+                if request {
+                    "Relaxing requirements improves compatibility."
+                } else {
+                    "Clients relying on this field may find it missing."
+                },
+                "Keep fields that responses already guarantee required.",
                 vec!["schema".into(), "required".into()],
             ));
         }
     }
 
-    compare_optional_field(
+    compare_bound(
         path,
         "minProperties",
-        &old.min_properties,
-        &new.min_properties,
+        old.min_properties,
+        new.min_properties,
+        Bound::Lower,
         request,
         push,
     );
-    compare_optional_field(
+    compare_bound(
         path,
         "maxProperties",
-        &old.max_properties,
-        &new.max_properties,
+        old.max_properties,
+        new.max_properties,
+        Bound::Upper,
         request,
         push,
     );
@@ -604,37 +788,47 @@ fn compare_any_schema(
     }
 
     compare_optional_field(path, "pattern", &old.pattern, &new.pattern, request, push);
-    compare_optional_field(path, "format", &old.format, &new.format, request, push);
-    compare_optional_field(path, "minLength", &old.min_length, &new.min_length, request, push);
-    compare_optional_field(path, "maxLength", &old.max_length, &new.max_length, request, push);
-    compare_optional_field(path, "minItems", &old.min_items, &new.min_items, request, push);
-    compare_optional_field(path, "maxItems", &old.max_items, &new.max_items, request, push);
+    compare_format(path, old.format.clone(), new.format.clone(), request, push);
+    compare_length(
+        path,
+        old.min_length,
+        new.min_length,
+        old.max_length,
+        new.max_length,
+        request,
+        push,
+    );
+    compare_numeric_constraints(
+        path,
+        old.minimum,
+        new.minimum,
+        old.maximum,
+        new.maximum,
+        old.exclusive_minimum.unwrap_or(false),
+        new.exclusive_minimum.unwrap_or(false),
+        old.exclusive_maximum.unwrap_or(false),
+        new.exclusive_maximum.unwrap_or(false),
+        old.multiple_of,
+        new.multiple_of,
+        request,
+        push,
+    );
+    compare_enum_sets(
+        path,
+        old.enumeration.iter().map(|v| v.to_string()).collect(),
+        new.enumeration.iter().map(|v| v.to_string()).collect(),
+        request,
+        push,
+    );
 
-    if !old.enumeration.is_empty() || !new.enumeration.is_empty() {
-        let old_vals: Vec<String> = old.enumeration.iter().map(|v| v.to_string()).collect();
-        let new_vals: Vec<String> = new.enumeration.iter().map(|v| v.to_string()).collect();
-        if old_vals != new_vals {
-            push(make_change(
-                if request {
-                    Severity::LikelyBreaking
-                } else {
-                    Severity::Breaking
-                },
-                ChangeCategory::Schema,
-                ChangeKind::Modified,
-                path,
-                "Enum values changed",
-                "Allowed enum values changed.",
-                Some(old_vals.join(", ")),
-                Some(new_vals.join(", ")),
-                "Clients or servers may reject previously valid values.",
-                "Prefer adding enum values over removing them.",
-                vec!["schema".into(), "enum".into()],
-            ));
-        }
-    }
-
-    if !old.properties.is_empty() || !new.properties.is_empty() {
+    let has_object_keywords = |schema: &AnySchema| {
+        !schema.properties.is_empty()
+            || !schema.required.is_empty()
+            || schema.additional_properties.is_some()
+            || schema.min_properties.is_some()
+            || schema.max_properties.is_some()
+    };
+    if has_object_keywords(old) || has_object_keywords(new) {
         let old_obj = ObjectType {
             properties: old.properties.clone(),
             required: old.required.clone(),
@@ -652,7 +846,13 @@ fn compare_any_schema(
         compare_object_type(ctx, path, &old_obj, &new_obj, request, push);
     }
 
-    if old.items.is_some() || new.items.is_some() {
+    let has_array_keywords = |schema: &AnySchema| {
+        schema.items.is_some()
+            || schema.min_items.is_some()
+            || schema.max_items.is_some()
+            || schema.unique_items.is_some()
+    };
+    if has_array_keywords(old) || has_array_keywords(new) {
         let old_arr = ArrayType {
             items: old.items.clone(),
             min_items: old.min_items,
@@ -679,10 +879,10 @@ fn compare_any_schema(
     }
 
     if let (Some(old_not), Some(new_not)) = (&old.not, &new.not) {
-        ctx.compare_schema_refs(
+        ctx.compare_nodes(
             &format!("{path}.not"),
-            Some(old_not.as_ref()),
-            Some(new_not.as_ref()),
+            Some(old_not.as_ref().into()),
+            Some(new_not.as_ref().into()),
             request,
             push,
         );
@@ -694,8 +894,8 @@ fn compare_any_schema(
             path,
             "not schema changed",
             "Schema negation (not) changed.",
-            old.not.as_ref().map(|n| schema_ref_label(n.as_ref())),
-            new.not.as_ref().map(|n| schema_ref_label(n.as_ref())),
+            old.not.as_ref().map(|n| Node::from(n.as_ref()).label()),
+            new.not.as_ref().map(|n| Node::from(n.as_ref()).label()),
             "Validation rules may reject previously accepted values.",
             "Review negated schema changes carefully.",
             vec!["schema".into(), "not".into()],
@@ -714,17 +914,40 @@ fn compare_composition(
 ) {
     let comp_path = format!("{path}.{keyword}");
 
+    // Pair identical branches first, so inserting or removing one does not make every later
+    // branch look changed.
+    let mut unmatched_new: Vec<_> = new_items.iter().collect();
+    let mut pairs = Vec::new();
+    let mut unmatched_old = Vec::new();
+    for (index, item) in old_items.iter().enumerate() {
+        match unmatched_new
+            .iter()
+            .position(|candidate| *candidate == item)
+        {
+            Some(position) => pairs.push((index, item, unmatched_new.remove(position))),
+            None => unmatched_old.push((index, item)),
+        }
+    }
+    pairs.extend(
+        unmatched_old
+            .into_iter()
+            .zip(unmatched_new)
+            .map(|((index, old), new)| (index, old, new)),
+    );
+
     if old_items.len() != new_items.len() {
         let title = format!("{keyword} branch count changed");
         let reason = format!("Number of {keyword} branches changed.");
+        // Each `allOf` branch narrows what is valid; each `oneOf`/`anyOf` branch widens it.
+        let fewer = new_items.len() < old_items.len();
+        let severity = match (keyword == "allOf", request, fewer) {
+            (true, false, true) | (false, true, true) => Severity::Breaking,
+            (true, true, false) | (false, false, false) => Severity::LikelyBreaking,
+            (false, true, false) => Severity::Safe,
+            _ => Severity::Warning,
+        };
         push(make_change(
-            if old_items.len() > new_items.len() && !request {
-                Severity::Breaking
-            } else if new_items.len() > old_items.len() && request {
-                Severity::LikelyBreaking
-            } else {
-                Severity::Warning
-            },
+            severity,
             ChangeCategory::Schema,
             ChangeKind::Modified,
             &comp_path,
@@ -738,11 +961,11 @@ fn compare_composition(
         ));
     }
 
-    for (index, (old_item, new_item)) in old_items.iter().zip(new_items.iter()).enumerate() {
-        ctx.compare_schema_refs(
+    for (index, old_item, new_item) in pairs {
+        ctx.compare_nodes(
             &format!("{comp_path}[{index}]"),
-            Some(old_item),
-            Some(new_item),
+            Some(old_item.into()),
+            Some(new_item.into()),
             request,
             push,
         );
@@ -765,8 +988,24 @@ fn compare_numeric_constraints(
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
-    compare_optional_field(path, "minimum", &old_min, &new_min, request, push);
-    compare_optional_field(path, "maximum", &old_max, &new_max, request, push);
+    compare_bound(
+        path,
+        "minimum",
+        old_min,
+        new_min,
+        Bound::Lower,
+        request,
+        push,
+    );
+    compare_bound(
+        path,
+        "maximum",
+        old_max,
+        new_max,
+        Bound::Upper,
+        request,
+        push,
+    );
     if old_excl_min != new_excl_min {
         push(make_change(
             Severity::Warning,
@@ -797,38 +1036,60 @@ fn compare_numeric_constraints(
             vec!["schema".into()],
         ));
     }
-    compare_optional_field(path, "multipleOf", &old_multiple, &new_multiple, request, push);
+    compare_optional_field(
+        path,
+        "multipleOf",
+        &old_multiple,
+        &new_multiple,
+        request,
+        push,
+    );
 }
 
-fn compare_enum_values<T: std::fmt::Display + PartialEq>(
+fn compare_enum_values<T: std::fmt::Display>(
     path: &str,
     old: &[Option<T>],
     new: &[Option<T>],
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
-    if old.is_empty() && new.is_empty() {
+    let labels = |values: &[Option<T>]| {
+        values
+            .iter()
+            .map(|v| v.as_ref().map_or("null".into(), |x| x.to_string()))
+            .collect()
+    };
+    compare_enum_sets(path, labels(old), labels(new), request, push);
+}
+
+/// An empty set means the value is not restricted at all.
+fn compare_enum_sets(
+    path: &str,
+    old: BTreeSet<String>,
+    new: BTreeSet<String>,
+    request: bool,
+    push: &mut dyn FnMut(Change),
+) {
+    if old == new {
         return;
     }
-    let old_set: BTreeSet<String> = old
-        .iter()
-        .map(|v| v.as_ref().map_or("null".into(), |x| x.to_string()))
-        .collect();
-    let new_set: BTreeSet<String> = new
-        .iter()
-        .map(|v| v.as_ref().map_or("null".into(), |x| x.to_string()))
-        .collect();
-    if old_set == new_set {
-        return;
-    }
-    let removed: Vec<_> = old_set.difference(&new_set).cloned().collect();
-    let added: Vec<_> = new_set.difference(&old_set).cloned().collect();
-    let severity = if !removed.is_empty() && !request {
-        Severity::Breaking
-    } else if !added.is_empty() && request {
-        Severity::LikelyBreaking
+    let narrowed = !new.is_empty() && (old.is_empty() || !old.is_subset(&new));
+    let widened = !old.is_empty() && (new.is_empty() || !new.is_subset(&old));
+    let (severity, impact) = if request && narrowed {
+        (
+            Severity::Breaking,
+            "Clients sending values that are no longer allowed will be rejected.",
+        )
+    } else if !request && widened {
+        (
+            Severity::LikelyBreaking,
+            "Clients may receive values they do not know how to handle.",
+        )
     } else {
-        Severity::Warning
+        (Severity::Safe, "Existing clients are unaffected.")
+    };
+    let label = |values: BTreeSet<String>| {
+        (!values.is_empty()).then(|| values.into_iter().collect::<Vec<_>>().join(", "))
     };
     push(make_change(
         severity,
@@ -837,16 +1098,99 @@ fn compare_enum_values<T: std::fmt::Display + PartialEq>(
         path,
         "Enum values changed",
         "Allowed enum values changed.",
-        Some(old_set.iter().cloned().collect::<Vec<_>>().join(", ")),
-        Some(new_set.iter().cloned().collect::<Vec<_>>().join(", ")),
-        if !removed.is_empty() {
-            "Removed enum values may break existing clients."
-        } else {
-            "Enum constraint changes may affect validation."
-        },
-        "Prefer adding enum values over removing them.",
+        label(old),
+        label(new),
+        impact,
+        "Keep accepting old values in requests; announce new values in responses.",
         vec!["schema".into(), "enum".into()],
     ));
+}
+
+fn format_name<T: serde::Serialize>(format: &VariantOrUnknownOrEmpty<T>) -> Option<String> {
+    let value = serde_json::to_value(format).ok()?;
+    value.as_str().map(String::from)
+}
+
+fn compare_format(
+    path: &str,
+    old: Option<String>,
+    new: Option<String>,
+    request: bool,
+    push: &mut dyn FnMut(Change),
+) {
+    if old == new {
+        return;
+    }
+    // Numeric formats are ordered by the range they can hold.
+    let width = |format: &Option<String>| match format.as_deref() {
+        Some("int32" | "float") => Some(32),
+        Some("int64" | "double") => Some(64),
+        _ => None,
+    };
+    let severity = match (width(&old), width(&new)) {
+        (Some(old), Some(new)) if new < old && request => Severity::Breaking,
+        (Some(old), Some(new)) if new > old && !request => Severity::LikelyBreaking,
+        (Some(old), Some(new)) if new != old => Severity::Safe,
+        _ => constraint_severity(request, new.is_none()),
+    };
+    push_constraint_change(path, "format", old, new, severity, push);
+}
+
+fn compare_length(
+    path: &str,
+    old_min: Option<usize>,
+    new_min: Option<usize>,
+    old_max: Option<usize>,
+    new_max: Option<usize>,
+    request: bool,
+    push: &mut dyn FnMut(Change),
+) {
+    compare_bound(
+        path,
+        "minLength",
+        old_min,
+        new_min,
+        Bound::Lower,
+        request,
+        push,
+    );
+    compare_bound(
+        path,
+        "maxLength",
+        old_max,
+        new_max,
+        Bound::Upper,
+        request,
+        push,
+    );
+}
+
+fn compare_bound<T: std::fmt::Display + PartialOrd>(
+    path: &str,
+    field: &str,
+    old: Option<T>,
+    new: Option<T>,
+    bound: Bound,
+    request: bool,
+    push: &mut dyn FnMut(Change),
+) {
+    if old == new {
+        return;
+    }
+    let relaxed = match (&old, &new, bound) {
+        (_, None, _) => true,
+        (None, _, _) => false,
+        (Some(old), Some(new), Bound::Lower) => new < old,
+        (Some(old), Some(new), Bound::Upper) => new > old,
+    };
+    push_constraint_change(
+        path,
+        field,
+        old.map(|v| v.to_string()),
+        new.map(|v| v.to_string()),
+        constraint_severity(request, relaxed),
+        push,
+    );
 }
 
 fn compare_optional_field<T: std::fmt::Display + PartialEq>(
@@ -860,76 +1204,62 @@ fn compare_optional_field<T: std::fmt::Display + PartialEq>(
     if old == new {
         return;
     }
-    compare_field_change(
+    push_constraint_change(
         path,
         field,
         old.as_ref().map(|v| v.to_string()),
         new.as_ref().map(|v| v.to_string()),
-        request,
+        constraint_severity(request, new.is_none()),
         push,
     );
 }
 
-fn compare_field_change(
+fn constraint_severity(request: bool, relaxed: bool) -> Severity {
+    match (request, relaxed) {
+        (true, true) => Severity::Safe,
+        (true, false) => Severity::LikelyBreaking,
+        (false, _) => Severity::Warning,
+    }
+}
+
+fn push_constraint_change(
     path: &str,
     field: &str,
     old: Option<String>,
     new: Option<String>,
-    request: bool,
+    severity: Severity,
     push: &mut dyn FnMut(Change),
 ) {
-    let field_path = format!("{path}.{field}");
-    let title = format!("{field} changed");
-    let reason = format!("Schema {field} constraint changed.");
     push(make_change(
-        if request {
-            Severity::LikelyBreaking
-        } else {
-            Severity::Warning
-        },
+        severity,
         ChangeCategory::Schema,
         ChangeKind::Modified,
-        &field_path,
-        &title,
-        &reason,
+        &format!("{path}.{field}"),
+        &format!("{field} changed"),
+        &format!("Schema {field} constraint changed."),
         old,
         new,
-        "Constraint changes may affect validation.",
+        if severity == Severity::Safe {
+            "Existing clients are unaffected."
+        } else {
+            "Constraint changes may affect validation."
+        },
         "Review schema constraint tightening.",
         vec!["schema".into()],
     ));
 }
 
-fn same_reference(old: &ReferenceOr<Schema>, new: &ReferenceOr<Schema>) -> bool {
-    match (old, new) {
-        (
-            ReferenceOr::Reference {
-                reference: old_ref,
-            },
-            ReferenceOr::Reference {
-                reference: new_ref,
-            },
-        ) => old_ref == new_ref,
-        _ => false,
+/// Views a typed schema through the catch-all representation, which has every keyword.
+fn as_any_schema(kind: &SchemaKind) -> AnySchema {
+    match kind {
+        SchemaKind::Any(any) => any.clone(),
+        other => serde_json::to_value(other)
+            .and_then(serde_json::from_value)
+            .unwrap_or_default(),
     }
-}
-
-fn reference_string(schema_ref: &ReferenceOr<Schema>) -> Option<String> {
-    match schema_ref {
-        ReferenceOr::Reference { reference } => Some(reference.clone()),
-        ReferenceOr::Item(schema) => Some(schema_summary(schema)),
-    }
-}
-
-fn schema_ref_label(schema: &ReferenceOr<Schema>) -> String {
-    reference_string(schema).unwrap_or_else(|| "schema".into())
 }
 
 pub fn schema_type_label(schema: &Schema) -> String {
-    schema_summary(schema)
-}
-
-fn schema_summary(schema: &Schema) -> String {
     schema_kind_label(&schema.schema_kind)
 }
 

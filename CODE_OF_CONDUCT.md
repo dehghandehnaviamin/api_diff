@@ -26,7 +26,7 @@ Examples of unacceptable behavior:
 
 Project maintainers are responsible for clarifying standards and may take appropriate and fair corrective action in response to any behavior they deem inappropriate.
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project team at conduct@api-diff.dev.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the maintainer through their [GitHub profile](https://github.com/dehghandehnaviamin).
 
 ## Attribution
 

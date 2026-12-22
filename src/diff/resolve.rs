@@ -1,143 +1,157 @@
 use openapiv3::{
-    Components, OpenAPI, Parameter, ReferenceOr, RequestBody, Response, Schema,
+    Components, Header, OpenAPI, Parameter, PathItem, ReferenceOr, RequestBody, Response, Schema,
 };
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-/// Resolves internal OpenAPI `$ref` pointers against `components`.
+/// Outcome of following a `$ref`: the target, or the reference text when it cannot be
+/// resolved inside the document.
+pub type Resolved<'s, T> = std::result::Result<&'s T, &'s str>;
+
+/// Resolves internal OpenAPI `$ref` pointers.
+///
+/// References that cannot be resolved (external files, cycles, missing targets) are
+/// recorded so callers can tell the user what was left out of the comparison.
 pub struct SpecRefs<'a> {
-    components: Option<&'a Components>,
+    spec: &'a OpenAPI,
+    unresolved: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> SpecRefs<'a> {
     pub fn new(spec: &'a OpenAPI) -> Self {
         Self {
-            components: spec.components.as_ref(),
+            spec,
+            unresolved: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// References that failed to resolve so far.
+    pub fn unresolved(&self) -> BTreeSet<String> {
+        self.unresolved.borrow().clone()
     }
 
     pub fn resolve_schema(&self, reference: &str) -> Option<&'a Schema> {
-        let (section, name) = parse_component_ref(reference)?;
-        if section != "schemas" {
-            return None;
-        }
-        let components = self.components?;
-        let schema_ref = components.schemas.get(name)?;
-        match schema_ref {
-            ReferenceOr::Item(schema) => Some(schema),
-            ReferenceOr::Reference { reference: inner } => self.resolve_schema(inner),
-        }
+        self.follow(reference, |r| self.component(r, "schemas", |c| &c.schemas))
     }
 
-    pub fn resolve_parameter(&self, reference: &str) -> Option<&'a Parameter> {
-        let (section, name) = parse_component_ref(reference)?;
-        if section != "parameters" {
-            return None;
-        }
-        let components = self.components?;
-        let param_ref = components.parameters.get(name)?;
-        match param_ref {
-            ReferenceOr::Item(param) => Some(param),
-            ReferenceOr::Reference { reference: inner } => self.resolve_parameter(inner),
-        }
+    pub fn path_item<'s>(&self, item: &'s ReferenceOr<PathItem>) -> Resolved<'s, PathItem>
+    where
+        'a: 's,
+    {
+        self.resolve(item, |r| {
+            let name = decode_pointer_token(r.strip_prefix("#/paths/")?);
+            self.spec.paths.paths.get(&name)
+        })
     }
 
-    pub fn resolve_request_body(&self, reference: &str) -> Option<&'a RequestBody> {
-        let (section, name) = parse_component_ref(reference)?;
-        if section != "requestBodies" {
-            return None;
-        }
-        let components = self.components?;
-        let body_ref = components.request_bodies.get(name)?;
-        match body_ref {
-            ReferenceOr::Item(body) => Some(body),
-            ReferenceOr::Reference { reference: inner } => self.resolve_request_body(inner),
-        }
+    pub fn parameter<'s>(&self, item: &'s ReferenceOr<Parameter>) -> Resolved<'s, Parameter>
+    where
+        'a: 's,
+    {
+        self.resolve(item, |r| self.component(r, "parameters", |c| &c.parameters))
     }
 
-    pub fn resolve_response(&self, reference: &str) -> Option<&'a Response> {
-        let (section, name) = parse_component_ref(reference)?;
-        if section != "responses" {
-            return None;
-        }
-        let components = self.components?;
-        let resp_ref = components.responses.get(name)?;
-        match resp_ref {
-            ReferenceOr::Item(resp) => Some(resp),
-            ReferenceOr::Reference { reference: inner } => self.resolve_response(inner),
-        }
+    pub fn request_body<'s>(&self, item: &'s ReferenceOr<RequestBody>) -> Resolved<'s, RequestBody>
+    where
+        'a: 's,
+    {
+        self.resolve(item, |r| {
+            self.component(r, "requestBodies", |c| &c.request_bodies)
+        })
     }
 
-    pub fn schema_from_ref(
+    pub fn response<'s>(&self, item: &'s ReferenceOr<Response>) -> Resolved<'s, Response>
+    where
+        'a: 's,
+    {
+        self.resolve(item, |r| self.component(r, "responses", |c| &c.responses))
+    }
+
+    pub fn header<'s>(&self, item: &'s ReferenceOr<Header>) -> Resolved<'s, Header>
+    where
+        'a: 's,
+    {
+        self.resolve(item, |r| self.component(r, "headers", |c| &c.headers))
+    }
+
+    fn resolve<'s, T: 'a>(
         &self,
-        schema_ref: &ReferenceOr<Schema>,
-        visiting: &mut BTreeSet<String>,
-    ) -> Option<&'a Schema> {
-        match schema_ref {
+        item: &'s ReferenceOr<T>,
+        lookup: impl Fn(&str) -> Option<&'a ReferenceOr<T>>,
+    ) -> Resolved<'s, T>
+    where
+        'a: 's,
+    {
+        match item {
+            ReferenceOr::Item(value) => Ok(value),
             ReferenceOr::Reference { reference } => {
-                if !visiting.insert(reference.clone()) {
-                    return None;
-                }
-                let resolved = self.resolve_schema(reference);
-                visiting.remove(reference);
-                resolved
+                self.follow(reference, lookup).ok_or(reference.as_str())
             }
-            ReferenceOr::Item(_) => None,
         }
     }
+
+    /// Follows a chain of references, stopping when it loops back on itself.
+    fn follow<T: 'a>(
+        &self,
+        reference: &str,
+        lookup: impl Fn(&str) -> Option<&'a ReferenceOr<T>>,
+    ) -> Option<&'a T> {
+        let mut seen = BTreeSet::new();
+        let mut current = reference;
+        while seen.insert(current) {
+            match lookup(current) {
+                Some(ReferenceOr::Item(value)) => return Some(value),
+                Some(ReferenceOr::Reference { reference: next }) => current = next,
+                None => break,
+            }
+        }
+        self.unresolved.borrow_mut().insert(reference.to_string());
+        None
+    }
+
+    fn component<T>(
+        &self,
+        reference: &str,
+        section: &str,
+        entries: impl Fn(&'a Components) -> &'a indexmap::IndexMap<String, ReferenceOr<T>>,
+    ) -> Option<&'a ReferenceOr<T>> {
+        let name = component_name(reference, section)?;
+        entries(self.spec.components.as_ref()?).get(&name)
+    }
 }
 
-fn parse_component_ref(reference: &str) -> Option<(&str, &str)> {
-    let pointer = reference.strip_prefix('#')?;
-    let mut parts = pointer.split('/').filter(|part| !part.is_empty());
-    let components = parts.next()?;
-    if components != "components" {
-        return None;
-    }
-    let section = parts.next()?;
-    let name = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((section, decode_json_pointer_token(name)))
+/// The component name in `#/components/<section>/<name>`, or `None` for any other reference.
+pub fn component_name(reference: &str, section: &str) -> Option<String> {
+    let token = reference
+        .strip_prefix("#/components/")?
+        .strip_prefix(section)?
+        .strip_prefix('/')?;
+    (!token.is_empty() && !token.contains('/')).then(|| decode_pointer_token(token))
 }
 
-fn decode_json_pointer_token(token: &str) -> &str {
-    // OpenAPI refs rarely use escaped tokens; keep lookup simple for now.
-    token
+/// Decodes the JSON Pointer escapes (RFC 6901): `~1` is `/` and `~0` is `~`.
+fn decode_pointer_token(token: &str) -> String {
+    token.replace("~1", "/").replace("~0", "~")
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use openapiv3::{Info, OpenAPI, Paths};
 
-    fn minimal_spec_with_schema() -> OpenAPI {
-        let mut spec = OpenAPI {
-            openapi: "3.1.0".into(),
-            info: Info {
-                title: "test".into(),
-                ..Default::default()
-            },
-            paths: Paths::default(),
-            ..Default::default()
-        };
-        let mut components = Components::default();
-        components.schemas.insert(
-            "Pet".into(),
-            ReferenceOr::Item(Schema {
-                schema_data: Default::default(),
-                schema_kind: openapiv3::SchemaKind::Type(openapiv3::Type::String(
-                    openapiv3::StringType::default(),
-                )),
-            }),
-        );
-        spec.components = Some(components);
-        spec
+    fn spec_with_schemas(schemas: serde_json::Value) -> OpenAPI {
+        serde_json::from_value(serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "test", "version": "1" },
+            "paths": {},
+            "components": { "schemas": schemas },
+        }))
+        .expect("spec")
     }
 
     #[test]
     fn resolves_component_schema_ref() {
-        let spec = minimal_spec_with_schema();
+        let spec = spec_with_schemas(serde_json::json!({ "Pet": { "type": "string" } }));
         let refs = SpecRefs::new(&spec);
         let schema = refs
             .resolve_schema("#/components/schemas/Pet")
@@ -146,5 +160,30 @@ mod tests {
             schema.schema_kind,
             openapiv3::SchemaKind::Type(openapiv3::Type::String(_))
         ));
+        assert!(refs.unresolved().is_empty());
+    }
+
+    #[test]
+    fn reference_cycles_and_external_files_are_unresolved() {
+        let spec = spec_with_schemas(serde_json::json!({
+            "A": { "$ref": "#/components/schemas/B" },
+            "B": { "$ref": "#/components/schemas/A" },
+        }));
+        let refs = SpecRefs::new(&spec);
+        assert!(refs.resolve_schema("#/components/schemas/A").is_none());
+        assert!(refs.resolve_schema("./pet.yaml").is_none());
+        assert_eq!(refs.unresolved().len(), 2);
+    }
+
+    #[test]
+    fn decodes_escaped_component_names() {
+        assert_eq!(
+            component_name("#/components/schemas/a~1b~0c", "schemas").as_deref(),
+            Some("a/b~c")
+        );
+        assert_eq!(
+            component_name("#/components/schemas/A/properties/b", "schemas"),
+            None
+        );
     }
 }

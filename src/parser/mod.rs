@@ -48,8 +48,15 @@ pub fn parse_content(path: &Path, content: &str) -> Result<ParsedSpec> {
         });
     }
 
-    let spec: OpenAPI =
-        serde_json::from_value(value).map_err(|e| ApiDiffError::parse(path, e.to_string()))?;
+    let spec: OpenAPI = serde_json::from_value(value).map_err(|e| {
+        let hint = if raw_version.starts_with("3.1") {
+            " (OpenAPI 3.1 support is limited: `type` arrays, numeric exclusiveMinimum/\
+             exclusiveMaximum and documents without `paths` cannot be read yet)"
+        } else {
+            ""
+        };
+        ApiDiffError::parse(path, format!("{e}{hint}"))
+    })?;
 
     Ok(ParsedSpec {
         path: path.to_path_buf(),
