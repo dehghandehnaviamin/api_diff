@@ -352,6 +352,7 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
               <button class="chip" data-cat="authentication security_scheme">Auth</button>
               <button class="chip" data-cat="request_body parameter">Requests</button>
               <button class="chip" data-cat="response header">Responses</button>
+              <button class="chip" data-cat="server tag component example cookie other">Other</button>
             </div>
           </div>
           <div class="change-list" id="change-list-all"></div>

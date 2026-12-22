@@ -74,6 +74,8 @@ jobs:
           name: api_diff-${{ matrix.name }}
           path: api_diff-${{ matrix.name }}.*
           if-no-files-found: error
+          # Lets a rerun of the whole workflow replace the earlier attempt's artifact.
+          overwrite: true
 
   # A published version can never be replaced, so this waits for every build to succeed.
   publish:
@@ -84,9 +86,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo publish --locked
+      # Succeeds when this version is already on crates.io, so a rerun can still reach the
+      # GitHub release.
+      - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          published() {
+            curl -sSf https://index.crates.io/ap/i_/api_diff | grep -qF "\"vers\":\"$version\""
+          }
+          if published; then
+            echo "api_diff $version is already published"
+          elif ! cargo publish --locked; then
+            # The upload may have been accepted even though cargo reported a failure.
+            sleep 60
+            published
+          fi
 
   github-release:
     name: GitHub release
@@ -112,5 +128,9 @@ jobs:
             /^\[.*\]: / { next }
             printing
           ' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi

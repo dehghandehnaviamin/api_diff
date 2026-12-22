@@ -116,4 +116,34 @@ fn html_report_script_uses_serialized_severity_and_category_names() {
     ] {
         assert!(html.contains(attribute), "{attribute}");
     }
+
+    // Every category belongs to exactly one chip, so no change is impossible to filter.
+    let mut chips: Vec<_> = html
+        .split("data-cat=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .flat_map(|names| names.split(' '))
+        .filter(|name| *name != "all")
+        .collect();
+    chips.sort_unstable();
+    assert_eq!(
+        chips,
+        [
+            "authentication",
+            "component",
+            "cookie",
+            "endpoint",
+            "example",
+            "header",
+            "method",
+            "other",
+            "parameter",
+            "request_body",
+            "response",
+            "schema",
+            "security_scheme",
+            "server",
+            "tag",
+        ]
+    );
 }
