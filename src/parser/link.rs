@@ -114,6 +114,14 @@ impl Linker<'_> {
             } else if matches!(kind, Kind::PathItem | Kind::Callback | Kind::SecurityScheme) {
                 return self.replace(kind, value, target);
             }
+        } else if let (Kind::Callback, Value::Object(callback)) = (kind, &mut *value) {
+            // The model has no references to callbacks, so one would make the document unreadable.
+            if let Some(reference) = callback.remove("$ref") {
+                tracing::warn!(
+                    "{}: callback {reference} could not be found, so it was not compared",
+                    self.root
+                );
+            }
         }
         for (kind, child) in children(kind, value) {
             self.visit(kind, child, base)?;
