@@ -28,6 +28,8 @@ here.
 - Either specification can be read from git as `REVISION:PATH`, such as `main:openapi.yaml`
 - Compatibility score, risk level, and semantic version recommendations
 - Report formats: console, JSON, Markdown, HTML, SARIF, CSV
+- `@name` in a specification does not notify that person when the Markdown report is posted on
+  GitHub
 - SARIF results point at the file and line of the change and have a rule per kind of change
 - HTML dashboard with dark/light themes, search, and filters
 - Interactive terminal UI built with ratatui
