@@ -1,25 +1,35 @@
 use crate::diff::{
     change::make_change,
-    resolve::SpecRefs,
-    schema::{SchemaCompareCtx, schema_type_label},
+    resolve::{Resolved, SpecRefs},
+    schema::{schema_type_label, unverifiable_reference, SchemaCompareCtx},
+    usage::SchemaUsage,
     ApiMetadata, Change, ChangeCategory, ChangeKind, DiffReport, DiffStatistics, Severity,
 };
 use crate::parser::ParsedSpec;
 use crate::utils::normalize_path;
 use indexmap::IndexMap;
 use openapiv3::{
-    Components, OpenAPI, Operation, Parameter, ParameterSchemaOrContent, PathItem, ReferenceOr,
+    Components, Header, OpenAPI, Operation, Parameter, ParameterSchemaOrContent, PathItem,
+    ReferenceOr, RequestBody, Response, Responses, SecurityRequirement,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-fn components(spec: &OpenAPI) -> Option<&Components> {
-    spec.components.as_ref()
+type Security = Option<Vec<SecurityRequirement>>;
+
+/// One version of an operation, with what it inherits from its path and the document.
+struct OperationSide<'s> {
+    operation: &'s Operation,
+    path_parameters: &'s [ReferenceOr<Parameter>],
+    global_security: &'s Security,
 }
 
-fn resolve_path_item(item: &ReferenceOr<PathItem>) -> Option<&PathItem> {
-    match item {
-        ReferenceOr::Item(path_item) => Some(path_item),
-        ReferenceOr::Reference { .. } => None,
+impl<'s> OperationSide<'s> {
+    fn security(&self) -> &'s Security {
+        if self.operation.security.is_some() {
+            &self.operation.security
+        } else {
+            self.global_security
+        }
     }
 }
 
@@ -72,17 +82,27 @@ pub fn compare(old: &ParsedSpec, new: &ParsedSpec) -> crate::errors::Result<Diff
 
     let old_refs = SpecRefs::new(&old.spec);
     let new_refs = SpecRefs::new(&new.spec);
-    let schema_ctx = SchemaCompareCtx {
-        old_refs: &old_refs,
-        new_refs: &new_refs,
-    };
+    let schema_ctx = SchemaCompareCtx::new(&old_refs, &new_refs);
+    let usage = SchemaUsage::collect(&[(&old.spec, &old_refs), (&new.spec, &new_refs)]);
 
     compare_info(old, new, &mut push);
     compare_servers(old, new, &mut push);
     compare_tags(old, new, &mut push);
     compare_security_schemes(old, new, &mut push);
-    compare_paths(old, new, &schema_ctx, &old_refs, &new_refs, &mut push);
-    compare_schemas(old, new, &schema_ctx, &mut push);
+    compare_paths(old, new, &schema_ctx, &mut push);
+    compare_schemas(old, new, &schema_ctx, &usage, &mut push);
+
+    for (spec, refs) in [(old, &old_refs), (new, &new_refs)] {
+        let unresolved = refs.unresolved();
+        if !unresolved.is_empty() {
+            tracing::warn!(
+                "{}: {} reference(s) could not be resolved, so their contents were not compared: {}",
+                spec.path.display(),
+                unresolved.len(),
+                unresolved.into_iter().collect::<Vec<_>>().join(", ")
+            );
+        }
+    }
 
     let report = build_report(old, new, changes);
     let _ = counter; // used for future id generation expansion
@@ -261,11 +281,9 @@ fn compare_tags(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn FnMut(Change)
 }
 
 fn compare_security_schemes(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn FnMut(Change)) {
-    let (Some(old_components), Some(new_components)) =
-        (components(&old.spec), components(&new.spec))
-    else {
-        return;
-    };
+    let empty = Components::default();
+    let old_components = old.spec.components.as_ref().unwrap_or(&empty);
+    let new_components = new.spec.components.as_ref().unwrap_or(&empty);
 
     let old_keys: BTreeSet<_> = old_components.security_schemes.keys().cloned().collect();
     let new_keys: BTreeSet<_> = new_components.security_schemes.keys().cloned().collect();
@@ -323,28 +341,42 @@ fn compare_security_schemes(old: &ParsedSpec, new: &ParsedSpec, push: &mut dyn F
     }
 }
 
+fn paths_by_name(spec: &OpenAPI) -> BTreeMap<String, &ReferenceOr<PathItem>> {
+    let paths = spec.paths.paths.iter();
+    paths.map(|(k, v)| (normalize_path(k), v)).collect()
+}
+
+/// Text for one side of a reference that could not be compared.
+fn reference_label<T>(resolved: Resolved<'_, T>) -> String {
+    match resolved {
+        Ok(_) => "inline".into(),
+        Err(reference) => reference.to_string(),
+    }
+}
+
+/// Reports a pair where at least one side is an unresolvable reference, unless both sides
+/// are the same reference.
+fn compare_unresolved<T>(
+    category: ChangeCategory,
+    path: &str,
+    old: Resolved<'_, T>,
+    new: Resolved<'_, T>,
+    push: &mut dyn FnMut(Change),
+) {
+    let (old, new) = (reference_label(old), reference_label(new));
+    if old != new {
+        push(unverifiable_reference(category, path, old, new));
+    }
+}
+
 fn compare_paths(
     old: &ParsedSpec,
     new: &ParsedSpec,
-    schema_ctx: &SchemaCompareCtx<'_>,
-    old_refs: &SpecRefs<'_>,
-    new_refs: &SpecRefs<'_>,
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    let old_paths: BTreeMap<String, &PathItem> = old
-        .spec
-        .paths
-        .paths
-        .iter()
-        .filter_map(|(k, v)| resolve_path_item(v).map(|item| (normalize_path(k), item)))
-        .collect();
-    let new_paths: BTreeMap<String, &PathItem> = new
-        .spec
-        .paths
-        .paths
-        .iter()
-        .filter_map(|(k, v)| resolve_path_item(v).map(|item| (normalize_path(k), item)))
-        .collect();
+    let old_paths = paths_by_name(&old.spec);
+    let new_paths = paths_by_name(&new.spec);
 
     let old_set: BTreeSet<_> = old_paths.keys().cloned().collect();
     let new_set: BTreeSet<_> = new_paths.keys().cloned().collect();
@@ -381,28 +413,47 @@ fn compare_paths(
         ));
     }
 
+    let mut inherits_security = false;
     for path in old_set.intersection(&new_set) {
-        compare_path_item(
-            path,
-            old_paths[path],
-            new_paths[path],
-            schema_ctx,
-            old_refs,
-            new_refs,
+        let old_item = ctx.old_refs.path_item(old_paths[path]);
+        let new_item = ctx.new_refs.path_item(new_paths[path]);
+        match (old_item, new_item) {
+            (Ok(old_item), Ok(new_item)) => {
+                inherits_security |= compare_path_item(
+                    path,
+                    (old_item, &old.spec.security),
+                    (new_item, &new.spec.security),
+                    ctx,
+                    push,
+                );
+            }
+            (old_item, new_item) => {
+                compare_unresolved(ChangeCategory::Endpoint, path, old_item, new_item, push);
+            }
+        }
+    }
+
+    // Reported once here instead of on every operation that inherits it.
+    if inherits_security {
+        compare_security(
+            "security",
+            "Global security requirements changed",
+            &old.spec.security,
+            &new.spec.security,
             push,
         );
     }
 }
 
+/// Returns whether any operation relies on the document-wide security in both versions.
 fn compare_path_item(
     path: &str,
-    old: &PathItem,
-    new: &PathItem,
-    schema_ctx: &SchemaCompareCtx<'_>,
-    old_refs: &SpecRefs<'_>,
-    new_refs: &SpecRefs<'_>,
+    (old, old_security): (&PathItem, &Security),
+    (new, new_security): (&PathItem, &Security),
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
-) {
+) -> bool {
+    let mut inherits_security = false;
     let old_ops: BTreeMap<&str, &Operation> = path_operations(old).into_iter().collect();
     let new_ops: BTreeMap<&str, &Operation> = path_operations(new).into_iter().collect();
     let methods: BTreeSet<_> = old_ops.keys().chain(new_ops.keys()).copied().collect();
@@ -441,33 +492,36 @@ fn compare_path_item(
                 ));
             }
             (Some(old_op), Some(new_op)) => {
+                inherits_security |= old_op.security.is_none() && new_op.security.is_none();
                 compare_operation(
-                    path,
-                    method,
-                    old_op,
-                    new_op,
-                    schema_ctx,
-                    old_refs,
-                    new_refs,
+                    &format!("{path} [{method}]"),
+                    &OperationSide {
+                        operation: old_op,
+                        path_parameters: &old.parameters,
+                        global_security: old_security,
+                    },
+                    &OperationSide {
+                        operation: new_op,
+                        path_parameters: &new.parameters,
+                        global_security: new_security,
+                    },
+                    ctx,
                     push,
                 );
             }
         }
     }
+    inherits_security
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compare_operation(
-    path: &str,
-    method: &str,
-    old: &Operation,
-    new: &Operation,
-    schema_ctx: &SchemaCompareCtx<'_>,
-    old_refs: &SpecRefs<'_>,
-    new_refs: &SpecRefs<'_>,
+    op_path: &str,
+    old_side: &OperationSide<'_>,
+    new_side: &OperationSide<'_>,
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    let op_path = format!("{path} [{method}]");
+    let (old, new) = (old_side.operation, new_side.operation);
 
     if old.deprecated != new.deprecated {
         if new.deprecated {
@@ -475,7 +529,7 @@ fn compare_operation(
                 Severity::Warning,
                 ChangeCategory::Endpoint,
                 ChangeKind::Deprecated,
-                &op_path,
+                op_path,
                 "Endpoint deprecated",
                 "An operation was marked as deprecated.",
                 Some("false".into()),
@@ -489,7 +543,7 @@ fn compare_operation(
                 Severity::Information,
                 ChangeCategory::Endpoint,
                 ChangeKind::Modified,
-                &op_path,
+                op_path,
                 "Deprecation removed",
                 "An operation is no longer marked deprecated.",
                 Some("true".into()),
@@ -501,47 +555,44 @@ fn compare_operation(
         }
     }
 
-    compare_parameters(
-        &op_path,
-        &old.parameters,
-        &new.parameters,
-        schema_ctx,
-        old_refs,
-        new_refs,
-        push,
-    );
-    compare_request_body(
-        &op_path,
-        &old.request_body,
-        &new.request_body,
-        schema_ctx,
-        old_refs,
-        new_refs,
-        push,
-    );
-    compare_responses(
-        &op_path,
-        &old.responses,
-        &new.responses,
-        schema_ctx,
-        old_refs,
-        new_refs,
-        push,
-    );
-    compare_operation_security(&op_path, &old.security, &new.security, push);
+    compare_parameters(op_path, old_side, new_side, ctx, push);
+    compare_request_body(op_path, &old.request_body, &new.request_body, ctx, push);
+    compare_responses(op_path, &old.responses, &new.responses, ctx, push);
+    if old.security.is_some() || new.security.is_some() {
+        compare_security(
+            op_path,
+            "Operation security requirements changed",
+            old_side.security(),
+            new_side.security(),
+            push,
+        );
+    }
 }
 
 fn compare_parameters(
     base: &str,
-    old: &[ReferenceOr<Parameter>],
-    new: &[ReferenceOr<Parameter>],
-    schema_ctx: &SchemaCompareCtx<'_>,
-    old_refs: &SpecRefs<'_>,
-    new_refs: &SpecRefs<'_>,
+    old: &OperationSide<'_>,
+    new: &OperationSide<'_>,
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    let old_map = parameter_map(old, old_refs);
-    let new_map = parameter_map(new, new_refs);
+    let (old_map, old_unresolved) = parameter_map(old, ctx.old_refs);
+    let (new_map, new_unresolved) = parameter_map(new, ctx.new_refs);
+    if old_unresolved != new_unresolved {
+        let label = |refs: BTreeSet<&str>| {
+            if refs.is_empty() {
+                "inline".to_string()
+            } else {
+                refs.into_iter().collect::<Vec<_>>().join(", ")
+            }
+        };
+        push(unverifiable_reference(
+            ChangeCategory::Parameter,
+            &format!("{base} parameters"),
+            label(old_unresolved),
+            label(new_unresolved),
+        ));
+    }
 
     let old_keys: BTreeSet<_> = old_map.keys().cloned().collect();
     let new_keys: BTreeSet<_> = new_map.keys().cloned().collect();
@@ -633,26 +684,37 @@ fn compare_parameters(
             &param_path,
             &old_p.parameter_data_ref().format,
             &new_p.parameter_data_ref().format,
-            schema_ctx,
+            true,
+            ctx,
             push,
         );
     }
 }
 
-fn parameter_map(params: &[ReferenceOr<Parameter>], refs: &SpecRefs<'_>) -> BTreeMap<String, Parameter> {
+/// Parameters in effect for an operation, plus any references that could not be resolved.
+/// Those on the operation override path-level ones with the same location and name.
+fn parameter_map<'s>(
+    side: &OperationSide<'s>,
+    refs: &SpecRefs<'s>,
+) -> (BTreeMap<String, &'s Parameter>, BTreeSet<&'s str>) {
     let mut map = BTreeMap::new();
-    for param in params {
-        let resolved = match param {
-            ReferenceOr::Item(p) => Some(p),
-            ReferenceOr::Reference { reference } => refs.resolve_parameter(reference),
-        };
-        if let Some(p) = resolved {
-            let data = p.parameter_data_ref();
-            let key = format!("{}:{}", parameter_location(p), data.name);
-            map.insert(key, p.clone());
+    let mut unresolved = BTreeSet::new();
+    for param in side
+        .path_parameters
+        .iter()
+        .chain(&side.operation.parameters)
+    {
+        match refs.parameter(param) {
+            Ok(p) => {
+                let name = &p.parameter_data_ref().name;
+                map.insert(format!("{}:{name}", parameter_location(p)), p);
+            }
+            Err(reference) => {
+                unresolved.insert(reference);
+            }
         }
     }
-    map
+    (map, unresolved)
 }
 
 fn split_param_key(key: &str) -> (&str, &str) {
@@ -664,7 +726,8 @@ fn compare_parameter_schema(
     path: &str,
     old: &ParameterSchemaOrContent,
     new: &ParameterSchemaOrContent,
-    schema_ctx: &SchemaCompareCtx<'_>,
+    request: bool,
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
     match (old, new) {
@@ -672,7 +735,13 @@ fn compare_parameter_schema(
             ParameterSchemaOrContent::Schema(old_schema),
             ParameterSchemaOrContent::Schema(new_schema),
         ) => {
-            schema_ctx.compare_schema_refs(path, Some(old_schema), Some(new_schema), true, push);
+            ctx.compare_schema_refs(path, Some(old_schema), Some(new_schema), request, push);
+        }
+        (
+            ParameterSchemaOrContent::Content(old_content),
+            ParameterSchemaOrContent::Content(new_content),
+        ) => {
+            compare_media_types(path, old_content, new_content, request, ctx, push);
         }
         _ if parameter_schema_label(old) != parameter_schema_label(new) => {
             push(make_change(
@@ -707,21 +776,13 @@ fn parameter_schema_label(schema: &ParameterSchemaOrContent) -> Option<String> {
 
 fn compare_request_body(
     base: &str,
-    old: &Option<ReferenceOr<openapiv3::RequestBody>>,
-    new: &Option<ReferenceOr<openapiv3::RequestBody>>,
-    schema_ctx: &SchemaCompareCtx<'_>,
-    old_refs: &SpecRefs<'_>,
-    new_refs: &SpecRefs<'_>,
+    old: &Option<ReferenceOr<RequestBody>>,
+    new: &Option<ReferenceOr<RequestBody>>,
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    let old_body = old.as_ref().and_then(|body| match body {
-        ReferenceOr::Item(item) => Some(item),
-        ReferenceOr::Reference { reference } => old_refs.resolve_request_body(reference),
-    });
-    let new_body = new.as_ref().and_then(|body| match body {
-        ReferenceOr::Item(item) => Some(item),
-        ReferenceOr::Reference { reference } => new_refs.resolve_request_body(reference),
-    });
+    let old_body = old.as_ref().map(|body| ctx.old_refs.request_body(body));
+    let new_body = new.as_ref().map(|body| ctx.new_refs.request_body(body));
 
     match (old_body, new_body) {
         (None, None) => {}
@@ -740,9 +801,14 @@ fn compare_request_body(
                 vec!["request".into(), "removed".into()],
             ));
         }
-        (None, Some(_)) => {
+        (None, Some(body)) => {
+            let required = body.is_ok_and(|b| b.required);
             push(make_change(
-                Severity::LikelyBreaking,
+                if required {
+                    Severity::Breaking
+                } else {
+                    Severity::LikelyBreaking
+                },
                 ChangeCategory::RequestBody,
                 ChangeKind::Added,
                 base,
@@ -750,12 +816,16 @@ fn compare_request_body(
                 "A request body was added to the operation.",
                 None,
                 Some("present".into()),
-                "May break clients if body becomes required.",
+                if required {
+                    "Clients not sending a body will fail."
+                } else {
+                    "May break clients if body becomes required."
+                },
                 "Default new bodies to optional when possible.",
                 vec!["request".into(), "added".into()],
             ));
         }
-        (Some(old_body), Some(new_body)) => {
+        (Some(Ok(old_body)), Some(Ok(new_body))) => {
             if old_body.required != new_body.required && new_body.required {
                 push(make_change(
                     Severity::Breaking,
@@ -776,27 +846,42 @@ fn compare_request_body(
                 &old_body.content,
                 &new_body.content,
                 true,
-                schema_ctx,
+                ctx,
                 push,
             );
+        }
+        (Some(old_body), Some(new_body)) => {
+            compare_unresolved(ChangeCategory::RequestBody, base, old_body, new_body, push);
         }
     }
 }
 
+/// Responses by status code, including the catch-all `default`.
+fn response_map(responses: &Responses) -> BTreeMap<String, &ReferenceOr<Response>> {
+    let coded = responses.responses.iter();
+    coded
+        .map(|(code, response)| (code.to_string(), response))
+        .chain(responses.default.iter().map(|r| ("default".into(), r)))
+        .collect()
+}
+
 fn compare_responses(
     base: &str,
-    old: &openapiv3::Responses,
-    new: &openapiv3::Responses,
-    schema_ctx: &SchemaCompareCtx<'_>,
-    old_refs: &SpecRefs<'_>,
-    new_refs: &SpecRefs<'_>,
+    old: &Responses,
+    new: &Responses,
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
-    let old_codes = response_codes(old);
-    let new_codes = response_codes(new);
+    let old_map = response_map(old);
+    let new_map = response_map(new);
+    let old_codes: BTreeSet<_> = old_map.keys().cloned().collect();
+    let new_codes: BTreeSet<_> = new_map.keys().cloned().collect();
+    // Without a documented 2xx, `default` is what describes success.
+    let default_is_success = !old_codes.iter().any(|code| code.starts_with('2'));
 
     for removed in old_codes.difference(&new_codes) {
-        let severity = if removed.starts_with('2') {
+        let success = removed.starts_with('2') || (removed == "default" && default_is_success);
+        let severity = if success {
             Severity::Breaking
         } else {
             Severity::Warning
@@ -833,43 +918,127 @@ fn compare_responses(
     }
 
     for code in old_codes.intersection(&new_codes) {
-        let old_resp = get_response(old, code).and_then(|resp| match resp {
-            ReferenceOr::Item(item) => Some(item),
-            ReferenceOr::Reference { reference } => old_refs.resolve_response(reference),
-        });
-        let new_resp = get_response(new, code).and_then(|resp| match resp {
-            ReferenceOr::Item(item) => Some(item),
-            ReferenceOr::Reference { reference } => new_refs.resolve_response(reference),
-        });
-        if let (Some(old_r), Some(new_r)) = (old_resp, new_resp) {
-            compare_media_types(
-                &format!("{base} response {code}"),
-                &old_r.content,
-                &new_r.content,
-                false,
-                schema_ctx,
-                push,
-            );
+        let response_path = format!("{base} response {code}");
+        let old_response = ctx.old_refs.response(old_map[code]);
+        let new_response = ctx.new_refs.response(new_map[code]);
+        match (old_response, new_response) {
+            (Ok(old_r), Ok(new_r)) => {
+                compare_headers(&response_path, &old_r.headers, &new_r.headers, ctx, push);
+                compare_media_types(
+                    &response_path,
+                    &old_r.content,
+                    &new_r.content,
+                    false,
+                    ctx,
+                    push,
+                );
+            }
+            (old_r, new_r) => {
+                compare_unresolved(ChangeCategory::Response, &response_path, old_r, new_r, push);
+            }
         }
     }
 }
 
-fn response_codes(responses: &openapiv3::Responses) -> BTreeSet<String> {
-    let mut codes = BTreeSet::new();
-    for (code, _) in &responses.responses {
-        codes.insert(code.to_string());
-    }
-    codes
+/// Response headers keyed by lowercase name, since header names are case-insensitive.
+fn header_map(
+    headers: &IndexMap<String, ReferenceOr<Header>>,
+) -> BTreeMap<String, (&str, &ReferenceOr<Header>)> {
+    let headers = headers.iter();
+    headers
+        .map(|(name, header)| (name.to_lowercase(), (name.as_str(), header)))
+        .collect()
 }
 
-fn get_response<'a>(
-    responses: &'a openapiv3::Responses,
-    code: &str,
-) -> Option<&'a ReferenceOr<openapiv3::Response>> {
-    responses
-        .responses
-        .iter()
-        .find_map(|(k, v)| if k.to_string() == code { Some(v) } else { None })
+fn compare_headers(
+    base: &str,
+    old: &IndexMap<String, ReferenceOr<Header>>,
+    new: &IndexMap<String, ReferenceOr<Header>>,
+    ctx: &SchemaCompareCtx<'_>,
+    push: &mut dyn FnMut(Change),
+) {
+    let old_map = header_map(old);
+    let new_map = header_map(new);
+
+    for (key, (name, header)) in &old_map {
+        let path = format!("{base} header {name}");
+        let old_header = ctx.old_refs.header(header);
+        let Some((_, new_header)) = new_map.get(key) else {
+            let guaranteed = old_header.is_ok_and(|h| h.required);
+            push(make_change(
+                if guaranteed {
+                    Severity::Breaking
+                } else {
+                    Severity::LikelyBreaking
+                },
+                ChangeCategory::Header,
+                ChangeKind::Removed,
+                &path,
+                "Response header removed",
+                "A documented response header was removed.",
+                Some(name.to_string()),
+                None,
+                "Clients reading this header may fail.",
+                "Keep sending headers that clients may rely on.",
+                vec!["response".into(), "header".into(), "removed".into()],
+            ));
+            continue;
+        };
+
+        match (old_header, ctx.new_refs.header(new_header)) {
+            (Ok(old_h), Ok(new_h)) => {
+                if old_h.required != new_h.required {
+                    push(make_change(
+                        if new_h.required {
+                            Severity::Safe
+                        } else {
+                            Severity::Breaking
+                        },
+                        ChangeCategory::Header,
+                        ChangeKind::Modified,
+                        &path,
+                        if new_h.required {
+                            "Response header became required"
+                        } else {
+                            "Response header became optional"
+                        },
+                        "Response header required status changed.",
+                        Some(old_h.required.to_string()),
+                        Some(new_h.required.to_string()),
+                        if new_h.required {
+                            "The response now guarantees this header."
+                        } else {
+                            "Clients relying on this header may find it missing."
+                        },
+                        "Keep headers that responses already guarantee required.",
+                        vec!["response".into(), "header".into()],
+                    ));
+                }
+                compare_parameter_schema(&path, &old_h.format, &new_h.format, false, ctx, push);
+            }
+            (old_h, new_h) => {
+                compare_unresolved(ChangeCategory::Header, &path, old_h, new_h, push);
+            }
+        }
+    }
+
+    for (key, (name, _)) in &new_map {
+        if !old_map.contains_key(key) {
+            push(make_change(
+                Severity::Safe,
+                ChangeCategory::Header,
+                ChangeKind::Added,
+                &format!("{base} header {name}"),
+                "Response header added",
+                "A new response header was documented.",
+                None,
+                Some(name.to_string()),
+                "Backward compatible addition.",
+                "Document the new header for consumers.",
+                vec!["response".into(), "header".into(), "added".into()],
+            ));
+        }
+    }
 }
 
 fn compare_media_types(
@@ -877,7 +1046,7 @@ fn compare_media_types(
     old: &IndexMap<String, openapiv3::MediaType>,
     new: &IndexMap<String, openapiv3::MediaType>,
     request: bool,
-    schema_ctx: &SchemaCompareCtx<'_>,
+    ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
     let old_types: BTreeSet<_> = old.keys().cloned().collect();
@@ -926,7 +1095,7 @@ fn compare_media_types(
     for media in old_types.intersection(&new_types) {
         let old_schema = old[media].schema.as_ref();
         let new_schema = new[media].schema.as_ref();
-        schema_ctx.compare_schema_refs(
+        ctx.compare_schema_refs(
             &format!("{base}.{media}"),
             old_schema,
             new_schema,
@@ -936,42 +1105,103 @@ fn compare_media_types(
     }
 }
 
-fn compare_operation_security(
-    base: &str,
-    old: &Option<Vec<openapiv3::SecurityRequirement>>,
-    new: &Option<Vec<openapiv3::SecurityRequirement>>,
+/// Accepted credential combinations: each maps scheme names to required scopes. No
+/// requirements at all is the same as accepting anonymous calls.
+fn security_alternatives(security: &Security) -> BTreeSet<BTreeMap<&str, BTreeSet<&str>>> {
+    match security.as_deref() {
+        None | Some([]) => BTreeSet::from([BTreeMap::new()]),
+        Some(requirements) => requirements
+            .iter()
+            .map(|requirement| {
+                requirement
+                    .iter()
+                    .map(|(scheme, scopes)| {
+                        (scheme.as_str(), scopes.iter().map(String::as_str).collect())
+                    })
+                    .collect()
+            })
+            .collect(),
+    }
+}
+
+fn security_label(alternatives: &BTreeSet<BTreeMap<&str, BTreeSet<&str>>>) -> String {
+    let scheme_label = |(scheme, scopes): (&&str, &BTreeSet<&str>)| {
+        if scopes.is_empty() {
+            scheme.to_string()
+        } else {
+            let scopes: Vec<_> = scopes.iter().copied().collect();
+            format!("{scheme} ({})", scopes.join(", "))
+        }
+    };
+    let labels: Vec<_> = alternatives
+        .iter()
+        .map(|schemes| {
+            if schemes.is_empty() {
+                "none".to_string()
+            } else {
+                let schemes: Vec<_> = schemes.iter().map(scheme_label).collect();
+                schemes.join(" + ")
+            }
+        })
+        .collect();
+    labels.join(" or ")
+}
+
+fn compare_security(
+    path: &str,
+    title: &str,
+    old: &Security,
+    new: &Security,
     push: &mut dyn FnMut(Change),
 ) {
-    let old_json = old.as_ref().map(|v| format!("{v:?}"));
-    let new_json = new.as_ref().map(|v| format!("{v:?}"));
-    if old_json != new_json {
-        push(make_change(
-            Severity::LikelyBreaking,
-            ChangeCategory::Authentication,
-            ChangeKind::Modified,
-            base,
-            "Operation security requirements changed",
-            "Authentication requirements for this operation changed.",
-            old_json,
-            new_json,
-            "Clients may be denied access or need new credentials.",
-            "Treat auth requirement changes as potentially breaking.",
-            vec!["authentication".into()],
-        ));
+    let old = security_alternatives(old);
+    let new = security_alternatives(new);
+    if old == new {
+        return;
     }
+
+    // Compatible when every credential set that used to be enough still is.
+    let compatible = old.iter().all(|had| {
+        new.iter().any(|needs| {
+            needs.iter().all(|(scheme, scopes)| {
+                had.get(scheme)
+                    .is_some_and(|granted| scopes.is_subset(granted))
+            })
+        })
+    });
+    push(make_change(
+        if compatible {
+            Severity::Safe
+        } else {
+            Severity::Breaking
+        },
+        ChangeCategory::Authentication,
+        ChangeKind::Modified,
+        path,
+        title,
+        "Authentication requirements changed.",
+        Some(security_label(&old)),
+        Some(security_label(&new)),
+        if compatible {
+            "Credentials that worked before are still accepted."
+        } else {
+            "Clients may be denied access or need new credentials."
+        },
+        "Keep accepting existing credentials while clients migrate.",
+        vec!["authentication".into()],
+    ));
 }
 
 fn compare_schemas(
     old: &ParsedSpec,
     new: &ParsedSpec,
-    schema_ctx: &SchemaCompareCtx<'_>,
+    ctx: &SchemaCompareCtx<'_>,
+    usage: &SchemaUsage,
     push: &mut dyn FnMut(Change),
 ) {
-    let (Some(old_components), Some(new_components)) =
-        (components(&old.spec), components(&new.spec))
-    else {
-        return;
-    };
+    let empty = Components::default();
+    let old_components = old.spec.components.as_ref().unwrap_or(&empty);
+    let new_components = new.spec.components.as_ref().unwrap_or(&empty);
 
     let old_schemas = &old_components.schemas;
     let new_schemas = &new_components.schemas;
@@ -1012,11 +1242,11 @@ fn compare_schemas(
     }
 
     for key in old_keys.intersection(&new_keys) {
-        schema_ctx.compare_schema_refs(
+        ctx.compare_in_directions(
             &format!("components.schemas.{key}"),
-            Some(&old_schemas[key]),
-            Some(&new_schemas[key]),
-            false,
+            &old_schemas[key],
+            &new_schemas[key],
+            &usage.directions(key),
             push,
         );
     }

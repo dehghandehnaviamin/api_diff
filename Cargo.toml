@@ -2,10 +2,10 @@
 name = "api_diff"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.88"
 description = "Professional API compatibility analyzer for OpenAPI specifications"
 license = "MIT"
-repository = "https://github.com/api-diff/api_diff"
+repository = "https://github.com/dehghandehnaviamin/api_diff"
 keywords = ["openapi", "api", "diff", "compatibility", "semver"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"

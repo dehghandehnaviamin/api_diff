@@ -11,7 +11,7 @@ Professional API compatibility analyzer for OpenAPI specifications
 
 ---
 
-**api_diff** compares two OpenAPI 3.0/3.1 specifications and answers the questions backend teams ask every day:
+**api_diff** compares two OpenAPI 3.0 specifications (3.1 support is [limited](#openapi-31-support)) and answers the questions backend teams ask every day:
 
 - Is this API change safe?
 - Will existing clients break?
@@ -27,7 +27,7 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 | Capability                  | Description                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------- |
 | **Change detection**        | Endpoints, methods, parameters, request/response bodies, schemas, auth, servers, tags |
-| **OpenAPI 3.1 dialect**     | Full JSON Schema dialect support                                                      |
+| **OpenAPI versions**        | 3.0; 3.1 with [limitations](#openapi-31-support)                                      |
 | **Schema `$ref` handling**  | `$ref` resolution and deep schema diffing                                             |
 | **Severity classification** | `BREAKING` · `LIKELY BREAKING` · `WARNING` · `SAFE` · `INFORMATION`                   |
 | **Semantic versioning**     | Automatic `PATCH` / `MINOR` / `MAJOR` recommendation with explanation                 |
@@ -50,7 +50,7 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 ```bash
 cargo install api_diff
 # or
-git clone https://github.com/api-diff/api_diff.git && cd api_diff && cargo install --path .
+git clone https://github.com/dehghandehnaviamin/api_diff.git && cd api_diff && cargo install --path .
 ```
 
 
@@ -71,8 +71,8 @@ api_diff old.yaml new.yaml --terminal
 ```
   ◆ api_diff — Pet Store API → Pet Store API
 
-  Compatibility: 30/100  │  Risk: Critical  │  Version: MAJOR
-  Changes: 11 total (2 breaking, 2 warnings)
+  Compatibility: 10/100  │  Risk: Critical  │  Version: MAJOR
+  Changes: 10 total (3 breaking, 3 warnings)
 
   ✕ [BREAKING] components.schemas.Pet.email — Property removed
   ✕ [BREAKING] /pets [GET] parameter query.limit — Parameter became required
@@ -186,6 +186,22 @@ default = "dark"
 
 
 
+## OpenAPI 3.1 support
+
+3.1 documents are read with 3.0 rules, so they work as long as they stay close to 3.0:
+
+- **Rejected with an error:** `type` arrays such as `["string", "null"]`, numeric
+  `exclusiveMinimum` / `exclusiveMaximum`, and documents without `paths`.
+- **Ignored, so changes to them are not reported:** `webhooks` and JSON Schema keywords that
+  3.0 does not have, such as `const`, `$defs`, `prefixItems`, and `if` / `then` / `else`.
+
+External `$ref`s (other files or URLs) are not followed in any version. They are listed in a
+warning; bundle the specification into one file to compare them.
+
+Building from source needs Rust 1.88 or newer.
+
+
+
 ## Architecture
 
 ```
@@ -207,7 +223,7 @@ Clean architecture modules:
 | Module           | Responsibility                      |
 | ---------------- | ----------------------------------- |
 | `cli/`           | Command-line interface              |
-| `parser/`        | OpenAPI 3.0/3.1 parsing             |
+| `parser/`        | OpenAPI parsing                     |
 | `diff/`          | Change detection                    |
 | `compatibility/` | Scoring and version recommendations |
 | `report/`        | All output formats + TUI            |
@@ -230,7 +246,7 @@ open report.html
 
 ## Roadmap
 
-- [X] OpenAPI 3.1 JSON Schema dialect full support
+- [ ] OpenAPI 3.1 JSON Schema dialect full support
 - [X] `$ref` resolution and deep schema diffing
 - [ ] Endpoint rename detection (heuristic)
 - [ ] GitHub PR comment integration

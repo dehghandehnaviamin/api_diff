@@ -72,3 +72,27 @@ fn sarif_report_has_results() {
     assert!(sarif.contains("\"version\": \"2.1.0\""));
     assert!(sarif.contains("\"results\""));
 }
+
+#[test]
+fn html_report_does_not_execute_spec_content() {
+    let payload = "</script><script>alert(1)</script><!--";
+    let parse = |property: &str| {
+        let spec = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": payload, "version": "1" },
+            "paths": {},
+            "components": { "schemas": { "A": {
+                "type": "object", "properties": { property: { "type": "string" } },
+            } } },
+        });
+        api_diff::parser::parse_content(std::path::Path::new("spec.json"), &spec.to_string())
+            .expect("parse")
+    };
+    let report = diff::compare(&parse(payload), &parse("safe")).expect("compare");
+    let html =
+        api_diff::report::html::render(&report, api_diff::report::ReportOptions { theme: "dark" });
+
+    assert!(!html.contains("<script>alert"));
+    assert_eq!(html.matches("</script>").count(), 1);
+    assert!(!html.contains("<!--"));
+}

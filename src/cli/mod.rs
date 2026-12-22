@@ -6,7 +6,7 @@ use std::path::PathBuf;
     name = "api_diff",
     version,
     about = "Professional API compatibility analyzer for OpenAPI specifications",
-    long_about = "Compare two OpenAPI 3.0/3.1 specifications and detect breaking changes."
+    long_about = "Compare two OpenAPI 3.0 specifications and detect breaking changes. OpenAPI 3.1 support is limited."
 )]
 pub struct Cli {
     /// Path to the old (baseline) OpenAPI specification

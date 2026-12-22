@@ -1,11 +1,10 @@
 use crate::diff::{Change, DiffReport};
 use crate::report::ReportOptions;
 use crate::theme::severity_style;
-use serde_json;
 
 pub fn render(report: &DiffReport, options: ReportOptions) -> String {
-    let changes_json = serde_json::to_string(&report.changes).unwrap_or_else(|_| "[]".into());
-    let stats_json = serde_json::to_string(&report.statistics).unwrap_or_else(|_| "{}".into());
+    let changes_json = script_json(&report.changes, "[]");
+    let stats_json = script_json(&report.statistics, "{}");
     let default_theme = options.theme;
 
     format!(
@@ -475,8 +474,17 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
         version_explanation = html_escape(&report.version_recommendation.explanation),
         changes_json = changes_json,
         stats_json = stats_json,
-        report_json = serde_json::to_string(report).unwrap_or_else(|_| "{}".into()),
+        report_json = script_json(report, "{}"),
     )
+}
+
+/// JSON that is safe inside a `<script>` element. Spec text may contain `</script>` or
+/// `<!--`, which the HTML parser acts on even within a string literal. In JSON, `<` only
+/// occurs inside strings, so escaping it leaves the data unchanged.
+fn script_json<T: serde::Serialize>(value: &T, fallback: &str) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| fallback.into())
+        .replace('<', "\\u003c")
 }
 
 fn html_escape(s: &str) -> String {
