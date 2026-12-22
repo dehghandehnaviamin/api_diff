@@ -26,9 +26,10 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 
 | Capability                  | Description                                                                           |
 | --------------------------- | ------------------------------------------------------------------------------------- |
-| **Change detection**        | Endpoints, methods, parameters, request/response bodies, schemas, auth, servers, tags |
+| **Change detection**        | Endpoints, parameters, bodies, response headers, schemas, auth, servers, tags         |
 | **OpenAPI versions**        | 3.0; 3.1 with [limitations](#openapi-31-support)                                      |
 | **Schema `$ref` handling**  | `$ref` resolution and deep schema diffing                                             |
+| **Direction-aware**         | Judges shared schemas by [how they are used](#how-severity-is-decided)                |
 | **Severity classification** | `BREAKING` · `LIKELY BREAKING` · `WARNING` · `SAFE` · `INFORMATION`                   |
 | **Semantic versioning**     | Automatic `PATCH` / `MINOR` / `MAJOR` recommendation with explanation                 |
 | **Compatibility score**     | 0–100 score with risk level and confidence                                            |
@@ -54,7 +55,8 @@ git clone https://github.com/dehghandehnaviamin/api_diff.git && cd api_diff && c
 ```
 
 Prebuilt binaries for Linux, macOS, and Windows are on the
-[releases page](https://github.com/dehghandehnaviamin/api_diff/releases).
+[releases page](https://github.com/dehghandehnaviamin/api_diff/releases). Building from
+source needs Rust 1.88 or newer.
 
 
 
@@ -81,6 +83,26 @@ api_diff old.yaml new.yaml --terminal
   ✕ [BREAKING] /pets [GET] parameter query.limit — Parameter became required
   ...
 ```
+
+
+
+## How severity is decided
+
+The same edit can be harmless in a response and breaking in a request. `api_diff` works out
+where each shared schema is used, following nested `$ref`s, and reports the most severe result:
+
+| Change                          | In a request      | In a response     |
+| ------------------------------- | ----------------- | ----------------- |
+| Required property added         | `BREAKING`        | `SAFE`            |
+| Property removed                | `SAFE` *          | `BREAKING`        |
+| Property becomes optional       | `SAFE`            | `BREAKING`        |
+| Value becomes nullable          | `SAFE`            | `BREAKING`        |
+| Enum value removed              | `BREAKING`        | `SAFE`            |
+| Enum value added                | `SAFE`            | `LIKELY BREAKING` |
+
+\* `BREAKING` when the new schema sets `additionalProperties: false`.
+
+A schema that no operation uses is checked in both directions.
 
 
 
@@ -113,6 +135,9 @@ The HTML report is designed to feel like a modern developer dashboard — think 
 - Dark & light mode toggle
 - Print-friendly layout
 
+The report is a single file. When opened online it loads its fonts from Google Fonts; offline
+it uses system fonts.
+
 
 
 ### Terminal UI
@@ -141,8 +166,16 @@ Keyboard-driven interface inspired by Lazygit and K9s:
 
 ```bash
 api_diff baseline.yaml pr.yaml --fail-on-breaking
-# Exit code 1 if breaking changes exist
 ```
+
+| Exit code | Meaning                                                                   |
+| --------- | ------------------------------------------------------------------------- |
+| `0`       | Compared successfully                                                     |
+| `1`       | `BREAKING` changes found, only with `--fail-on-breaking`                  |
+| `2`       | Error, such as a missing file, an invalid specification, or a bad option  |
+
+`LIKELY BREAKING` changes do not fail the run. To make one fail, raise its path to `BREAKING`
+under [`severity_overrides`](#configuration).
 
 
 
@@ -156,20 +189,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install api_diff
         run: cargo install api_diff --locked
-      - name: Compare OpenAPI specs
+      - name: Compare with the target branch
         run: |
-          api_diff openapi/main.yaml openapi/head.yaml \
-            --sarif api-diff.sarif \
+          git show "origin/$GITHUB_BASE_REF:openapi.yaml" > "$RUNNER_TEMP/base.yaml"
+          api_diff "$RUNNER_TEMP/base.yaml" openapi.yaml \
+            --markdown "$GITHUB_STEP_SUMMARY" \
             --fail-on-breaking
-      - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: api-diff.sarif
 ```
 
-See `[.github/workflows/ci.yml](.github/workflows/ci.yml)` for the full pipeline.
+The report appears on the run's summary page, also when the check fails. Examples for GitLab,
+Azure DevOps, and Jenkins are in [examples/ci/](examples/ci/).
+
+SARIF results carry the API path rather than a file and line, so code scanning tools may not be
+able to place them yet.
 
 ## Configuration
 
@@ -182,10 +218,15 @@ severity = "INFORMATION"
 
 [severity_overrides]
 "servers" = "WARNING"
-
-[theme]
-default = "dark"
 ```
+
+- `[[ignore]]` matches any change whose path contains `path` or matches it as a regular
+  expression. With `severity`, only changes of that severity match. Ignored changes stay in the
+  report as `INFORMATION` and do not affect the score or exit code.
+- `[severity_overrides]` needs the exact path shown in the report.
+
+The HTML theme is set with `--theme dark` or `--theme light`. The `[theme]` and `[rules]`
+sections are accepted but have no effect yet.
 
 
 
@@ -200,8 +241,6 @@ default = "dark"
 
 External `$ref`s (other files or URLs) are not followed in any version. They are listed in a
 warning; bundle the specification into one file to compare them.
-
-Building from source needs Rust 1.88 or newer.
 
 
 
@@ -238,7 +277,7 @@ Clean architecture modules:
 
 ## Examples
 
-Example specifications are in `[examples/specs/](examples/specs/)`:
+Example specifications are in [examples/specs/](examples/specs/):
 
 ```bash
 api_diff examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml --html report.html
@@ -251,7 +290,8 @@ open report.html
 
 - [ ] OpenAPI 3.1 JSON Schema dialect full support
 - [X] `$ref` resolution and deep schema diffing
-- [ ] Endpoint rename detection (heuristic)
+- [ ] Endpoint rename detection (heuristic); for now, renaming a path parameter is reported as
+  a removed and an added endpoint
 - [ ] GitHub PR comment integration
 - [ ] WASM playground
 - [ ] VS Code extension

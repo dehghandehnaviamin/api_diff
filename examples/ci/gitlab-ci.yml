@@ -10,10 +10,9 @@ api-compatibility:
   image: rust:latest
   script:
     - cargo install api_diff --locked
-    - api_diff openapi/baseline.yaml openapi/current.yaml --sarif api-diff.sarif --fail-on-breaking
+    - api_diff openapi/baseline.yaml openapi/current.yaml --html api-diff.html --sarif api-diff.sarif --fail-on-breaking
   artifacts:
-    reports:
-      codequality: api-diff.sarif
     paths:
+      - api-diff.html
       - api-diff.sarif
     when: always
