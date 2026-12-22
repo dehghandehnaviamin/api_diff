@@ -33,7 +33,10 @@ pub fn compute(changes: &[Change]) -> CompatibilityScore {
         RiskLevel::Low
     };
 
-    let total = changes.len().max(1) as f32;
+    // Ignored changes are left out here too, so they cannot dilute the ones that count.
+    let counted =
+        breaking_count + likely_breaking_count + warning_count + safe_count + information_count;
+    let total = counted.max(1) as f32;
     let weighted = breaking_count as f32 * 1.0
         + likely_breaking_count as f32 * 0.7
         + warning_count as f32 * 0.3;
