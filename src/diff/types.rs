@@ -129,6 +129,16 @@ pub struct Change {
     pub impact: String,
     pub recommendation: String,
     pub tags: Vec<String>,
+    /// Where the change is in the new specification. Only set for reports that need it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<SourceLocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLocation {
+    pub file: std::path::PathBuf,
+    /// Counted from 1.
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

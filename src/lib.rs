@@ -24,6 +24,10 @@ pub fn run(cli: Cli) -> Result<i32> {
     let mut report = crate::diff::compare(&old, &new)?;
     crate::compatibility::finalize_report(&mut report, &config);
 
+    if cli.output.sarif.is_some() {
+        locate_changes(&mut report, &new);
+    }
+
     let options = ReportOptions {
         theme: cli.output.theme.unwrap_or(config.theme.default).as_str(),
     };
@@ -81,6 +85,19 @@ pub fn run(cli: Cli) -> Result<i32> {
         .fail_threshold()
         .is_some_and(|threshold| report.has_changes_at_least(threshold));
     Ok(i32::from(failed))
+}
+
+/// Points every change at a line of the new specification.
+fn locate_changes(report: &mut crate::diff::DiffReport, new: &crate::parser::ParsedSpec) {
+    let Some(locator) = new.locator() else {
+        return;
+    };
+    for change in &mut report.changes {
+        change.location = Some(crate::diff::SourceLocation {
+            file: new.file.clone(),
+            line: locator.line(&change.path),
+        });
+    }
 }
 
 fn load_config(cli: &Cli) -> Result<Config> {

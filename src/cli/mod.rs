@@ -11,10 +11,10 @@ use std::path::PathBuf;
     long_about = "Compare two OpenAPI 3.0 specifications and detect breaking changes. OpenAPI 3.1 support is limited."
 )]
 pub struct Cli {
-    /// Path to the old (baseline) OpenAPI specification
+    /// Old (baseline) specification: a file, or REVISION:PATH to read it from git
     pub old: PathBuf,
 
-    /// Path to the new OpenAPI specification
+    /// New specification: a file, or REVISION:PATH to read it from git
     pub new: PathBuf,
 
     #[command(flatten)]

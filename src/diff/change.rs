@@ -30,5 +30,6 @@ pub fn make_change(
         impact: impact.to_string(),
         recommendation: recommendation.to_string(),
         tags,
+        location: None,
     }
 }
