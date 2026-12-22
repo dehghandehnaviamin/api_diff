@@ -2,7 +2,7 @@ use crate::diff::{
     change::make_change,
     resolve::{Resolved, SpecRefs},
     schema::{schema_type_label, unverifiable_reference, SchemaCompareCtx},
-    usage::SchemaUsage,
+    usage::{Direction, SchemaUsage},
     ApiMetadata, Change, ChangeCategory, ChangeKind, DiffReport, DiffStatistics, Severity,
 };
 use crate::parser::ParsedSpec;
@@ -10,7 +10,8 @@ use crate::utils::normalize_path;
 use indexmap::IndexMap;
 use openapiv3::{
     Components, Header, OpenAPI, Operation, Parameter, ParameterSchemaOrContent, PathItem,
-    ReferenceOr, RequestBody, Response, Responses, SecurityRequirement,
+    ReferenceOr, RequestBody, Response, Responses, Schema, SchemaKind, SecurityRequirement,
+    StringFormat, Type, VariantOrUnknownOrEmpty,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,13 +83,14 @@ pub fn compare(old: &ParsedSpec, new: &ParsedSpec) -> crate::errors::Result<Diff
     let old_refs = SpecRefs::new(&old.spec);
     let new_refs = SpecRefs::new(&new.spec);
     let schema_ctx = SchemaCompareCtx::new(&old_refs, &new_refs);
-    let usage = SchemaUsage::collect(&[(&old.spec, &old_refs), (&new.spec, &new_refs)]);
+    let usage = SchemaUsage::collect(&[(old, &old_refs), (new, &new_refs)]);
 
     compare_info(old, new, &mut push);
     compare_servers(old, new, &mut push);
     compare_tags(old, new, &mut push);
     compare_security_schemes(old, new, &mut push);
     compare_paths(old, new, &schema_ctx, &mut push);
+    compare_webhooks(old, new, &schema_ctx, &mut push);
     compare_schemas(old, new, &schema_ctx, &usage, &mut push);
 
     for (spec, refs) in [(old, &old_refs), (new, &new_refs)] {
@@ -501,6 +503,7 @@ fn compare_paths(
                     (old_item, &old.spec.security),
                     (new_item, &new.spec.security),
                     &renames,
+                    Direction::Request,
                     ctx,
                     push,
                 );
@@ -518,17 +521,172 @@ fn compare_paths(
             "Global security requirements changed",
             &old.spec.security,
             &new.spec.security,
+            true,
             push,
         );
     }
 }
 
+/// Compares requests that the server sends, so clients receive what `inbound` data is elsewhere.
+fn compare_webhooks(
+    old: &ParsedSpec,
+    new: &ParsedSpec,
+    ctx: &SchemaCompareCtx<'_>,
+    push: &mut dyn FnMut(Change),
+) {
+    let names: BTreeSet<_> = old.webhooks.keys().chain(new.webhooks.keys()).collect();
+    for name in names {
+        let path = format!("webhooks.{name}");
+        let (old, new) = (old.webhooks.get(name), new.webhooks.get(name));
+        let (Some(old), Some(new)) = (old, new) else {
+            push(server_request_presence(
+                "Webhook",
+                &path,
+                name,
+                new.is_some(),
+            ));
+            continue;
+        };
+        match (ctx.old_refs.path_item(old), ctx.new_refs.path_item(new)) {
+            (Ok(old), Ok(new)) => {
+                compare_server_requests(&path, old, new, Direction::Response, ctx, push);
+            }
+            (old, new) => compare_unresolved(ChangeCategory::Endpoint, &path, old, new, push),
+        }
+    }
+}
+
+/// Compares the callbacks of an operation. `inbound` is the direction of their request data.
+fn compare_callbacks(
+    op_path: &str,
+    old: &Operation,
+    new: &Operation,
+    inbound: Direction,
+    ctx: &SchemaCompareCtx<'_>,
+    push: &mut dyn FnMut(Change),
+) {
+    /// Callbacks by their name and the expression for their URL.
+    fn by_name(operation: &Operation) -> BTreeMap<String, &PathItem> {
+        let callbacks = operation.callbacks.iter();
+        callbacks
+            .flat_map(|(name, callback)| {
+                let items = callback.iter();
+                items.map(move |(url, item)| (format!("{name} {url}"), item))
+            })
+            .collect()
+    }
+    let (old, new) = (by_name(old), by_name(new));
+    let names: BTreeSet<_> = old.keys().chain(new.keys()).collect();
+    for name in names {
+        let path = format!("{op_path} callback {name}");
+        match (old.get(name), new.get(name)) {
+            (Some(old), Some(new)) => {
+                compare_server_requests(&path, old, new, inbound, ctx, push);
+            }
+            (_, new) => push(server_request_presence(
+                "Callback",
+                &path,
+                name,
+                new.is_some(),
+            )),
+        }
+    }
+}
+
+/// The security requirements of the document are about calling the API, so they do not apply to
+/// what the server calls.
+fn compare_server_requests(
+    path: &str,
+    old: &PathItem,
+    new: &PathItem,
+    inbound: Direction,
+    ctx: &SchemaCompareCtx<'_>,
+    push: &mut dyn FnMut(Change),
+) {
+    let renames = ParameterRenames::new();
+    compare_path_item(
+        path,
+        (old, &None),
+        (new, &None),
+        &renames,
+        inbound,
+        ctx,
+        push,
+    );
+}
+
+/// A webhook or callback that was added or removed.
+fn server_request_presence(what: &str, path: &str, name: &str, added: bool) -> Change {
+    let lower = what.to_lowercase();
+    let change = if added { "added" } else { "removed" };
+    make_change(
+        if added {
+            Severity::Safe
+        } else {
+            Severity::Breaking
+        },
+        ChangeCategory::Endpoint,
+        if added {
+            ChangeKind::Added
+        } else {
+            ChangeKind::Removed
+        },
+        path,
+        &format!("{what} {change}"),
+        &format!("A {lower} was {change}."),
+        (!added).then(|| name.to_string()),
+        added.then(|| name.to_string()),
+        if added {
+            "Backward compatible addition."
+        } else {
+            "Clients relying on these requests will no longer receive them."
+        },
+        if added {
+            "Document when it is sent."
+        } else {
+            "Announce the removal and offer another way to get this data."
+        },
+        vec![lower, change.into()],
+    )
+}
+
+/// Severity of removing a parameter or header, given whether clients send it.
+fn removal_severity(sent_by_client: bool, required: bool) -> Severity {
+    match (sent_by_client, required) {
+        (_, true) => Severity::Breaking,
+        (true, false) => Severity::Warning,
+        (false, false) => Severity::LikelyBreaking,
+    }
+}
+
+/// Severity of adding something that is `required`, or of making it so.
+fn requirement_severity(sent_by_client: bool, required: bool) -> Severity {
+    if sent_by_client && required {
+        Severity::Breaking
+    } else {
+        Severity::Safe
+    }
+}
+
+/// Severity of changing whether something is required to `required`.
+fn required_change_severity(sent_by_client: bool, required: bool) -> Severity {
+    if sent_by_client == required {
+        Severity::Breaking
+    } else {
+        Severity::Safe
+    }
+}
+
+/// `inbound` is the direction of request data, which clients receive if the server is the one
+/// that calls.
+///
 /// Returns whether any operation relies on the document-wide security in both versions.
 fn compare_path_item(
     path: &str,
     (old, old_security): (&PathItem, &Security),
     (new, new_security): (&PathItem, &Security),
     renames: &ParameterRenames,
+    inbound: Direction,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) -> bool {
@@ -550,7 +708,10 @@ fn compare_path_item(
                     "An HTTP method was removed from an endpoint.",
                     Some(method.to_string()),
                     None,
-                    "Clients using this method will fail.",
+                    match inbound {
+                        Direction::Request => "Clients using this method will fail.",
+                        Direction::Response => "Clients will no longer receive these requests.",
+                    },
                     "Deprecate methods before removal.",
                     vec!["endpoint".into(), "method".into(), "removed".into()],
                 ));
@@ -586,6 +747,7 @@ fn compare_path_item(
                         global_security: new_security,
                         renames: &ParameterRenames::new(),
                     },
+                    inbound,
                     ctx,
                     push,
                 );
@@ -599,6 +761,7 @@ fn compare_operation(
     op_path: &str,
     old_side: &OperationSide<'_>,
     new_side: &OperationSide<'_>,
+    inbound: Direction,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
@@ -636,15 +799,32 @@ fn compare_operation(
         }
     }
 
-    compare_parameters(op_path, old_side, new_side, ctx, push);
-    compare_request_body(op_path, &old.request_body, &new.request_body, ctx, push);
-    compare_responses(op_path, &old.responses, &new.responses, ctx, push);
+    let from_client = inbound == Direction::Request;
+    compare_parameters(op_path, old_side, new_side, from_client, ctx, push);
+    compare_request_body(
+        op_path,
+        &old.request_body,
+        &new.request_body,
+        from_client,
+        ctx,
+        push,
+    );
+    compare_responses(
+        op_path,
+        &old.responses,
+        &new.responses,
+        !from_client,
+        ctx,
+        push,
+    );
+    compare_callbacks(op_path, old, new, inbound.flip(), ctx, push);
     if old.security.is_some() || new.security.is_some() {
         compare_security(
             op_path,
             "Operation security requirements changed",
             old_side.security(),
             new_side.security(),
+            from_client,
             push,
         );
     }
@@ -654,6 +834,7 @@ fn compare_parameters(
     base: &str,
     old: &OperationSide<'_>,
     new: &OperationSide<'_>,
+    from_client: bool,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
@@ -680,13 +861,9 @@ fn compare_parameters(
 
     for removed in old_keys.difference(&new_keys) {
         let (location, name) = split_param_key(removed);
-        let severity = if old_map[removed].parameter_data_ref().required {
-            Severity::Breaking
-        } else {
-            Severity::Warning
-        };
+        let required = old_map[removed].parameter_data_ref().required;
         push(make_change(
-            severity,
+            removal_severity(from_client, required),
             ChangeCategory::Parameter,
             ChangeKind::Removed,
             &format!("{base} parameter {location}.{name}"),
@@ -694,7 +871,11 @@ fn compare_parameters(
             "A request parameter was removed.",
             Some(name.to_string()),
             None,
-            "Clients sending this parameter may break if server relied on it.",
+            if from_client {
+                "Clients sending this parameter may break if server relied on it."
+            } else {
+                "Clients reading this parameter may fail."
+            },
             "Deprecate parameters before removal.",
             vec!["parameter".into(), "removed".into()],
         ));
@@ -702,11 +883,8 @@ fn compare_parameters(
 
     for added in new_keys.difference(&old_keys) {
         let (location, name) = split_param_key(added);
-        let severity = if new_map[added].parameter_data_ref().required {
-            Severity::Breaking
-        } else {
-            Severity::Safe
-        };
+        let severity =
+            requirement_severity(from_client, new_map[added].parameter_data_ref().required);
         push(make_change(
             severity,
             ChangeCategory::Parameter,
@@ -716,10 +894,10 @@ fn compare_parameters(
             "A new request parameter was added.",
             None,
             Some(name.to_string()),
-            if new_map[added].parameter_data_ref().required {
-                "Required parameters break clients not sending them."
-            } else {
-                "Optional parameters are backward compatible."
+            match (severity, from_client) {
+                (Severity::Breaking, _) => "Required parameters break clients not sending them.",
+                (_, true) => "Optional parameters are backward compatible.",
+                (_, false) => "Clients can ignore the new parameter.",
             },
             "Default new parameters to optional when possible.",
             vec!["parameter".into(), "added".into()],
@@ -733,28 +911,25 @@ fn compare_parameters(
         let param_path = format!("{base} parameter {location}.{name}");
 
         if old_p.parameter_data_ref().required != new_p.parameter_data_ref().required {
-            let severity = if new_p.parameter_data_ref().required {
-                Severity::Breaking
-            } else {
-                Severity::Safe
-            };
+            let required = new_p.parameter_data_ref().required;
             push(make_change(
-                severity,
+                required_change_severity(from_client, required),
                 ChangeCategory::Parameter,
                 ChangeKind::Modified,
                 &param_path,
-                if new_p.parameter_data_ref().required {
+                if required {
                     "Parameter became required"
                 } else {
                     "Parameter became optional"
                 },
                 "Parameter required status changed.",
                 Some(old_p.parameter_data_ref().required.to_string()),
-                Some(new_p.parameter_data_ref().required.to_string()),
-                if new_p.parameter_data_ref().required {
-                    "Clients not sending this parameter will fail validation."
-                } else {
-                    "Relaxing requirements improves compatibility."
+                Some(required.to_string()),
+                match (from_client, required) {
+                    (true, true) => "Clients not sending this parameter will fail validation.",
+                    (true, false) => "Relaxing requirements improves compatibility.",
+                    (false, true) => "The request now guarantees this parameter.",
+                    (false, false) => "Clients relying on this parameter may find it missing.",
                 },
                 "Avoid making optional parameters required without a major version.",
                 vec!["parameter".into(), "request".into()],
@@ -765,7 +940,7 @@ fn compare_parameters(
             &param_path,
             &old_p.parameter_data_ref().format,
             &new_p.parameter_data_ref().format,
-            true,
+            from_client,
             ctx,
             push,
         );
@@ -863,6 +1038,7 @@ fn compare_request_body(
     base: &str,
     old: &Option<ReferenceOr<RequestBody>>,
     new: &Option<ReferenceOr<RequestBody>>,
+    from_client: bool,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
@@ -881,7 +1057,11 @@ fn compare_request_body(
                 "The request body was removed.",
                 Some("present".into()),
                 None,
-                "Clients sending a body may fail or behave unexpectedly.",
+                if from_client {
+                    "Clients sending a body may fail or behave unexpectedly."
+                } else {
+                    "Clients reading the body may fail."
+                },
                 "Avoid removing request bodies without deprecation.",
                 vec!["request".into(), "removed".into()],
             ));
@@ -889,10 +1069,10 @@ fn compare_request_body(
         (None, Some(body)) => {
             let required = body.is_ok_and(|b| b.required);
             push(make_change(
-                if required {
-                    Severity::Breaking
-                } else {
-                    Severity::LikelyBreaking
+                match (from_client, required) {
+                    (true, true) => Severity::Breaking,
+                    (true, false) => Severity::LikelyBreaking,
+                    (false, _) => Severity::Safe,
                 },
                 ChangeCategory::RequestBody,
                 ChangeKind::Added,
@@ -901,28 +1081,44 @@ fn compare_request_body(
                 "A request body was added to the operation.",
                 None,
                 Some("present".into()),
-                if required {
-                    "Clients not sending a body will fail."
-                } else {
-                    "May break clients if body becomes required."
+                match (from_client, required) {
+                    (true, true) => "Clients not sending a body will fail.",
+                    (true, false) => "May break clients if body becomes required.",
+                    (false, _) => "Clients can ignore the body.",
                 },
                 "Default new bodies to optional when possible.",
                 vec!["request".into(), "added".into()],
             ));
         }
         (Some(Ok(old_body)), Some(Ok(new_body))) => {
-            if old_body.required != new_body.required && new_body.required {
+            if old_body.required != new_body.required && new_body.required == from_client {
                 push(make_change(
                     Severity::Breaking,
                     ChangeCategory::RequestBody,
                     ChangeKind::Modified,
                     base,
-                    "Request body became required",
-                    "The request body is now required.",
+                    if from_client {
+                        "Request body became required"
+                    } else {
+                        "Request body became optional"
+                    },
+                    if from_client {
+                        "The request body is now required."
+                    } else {
+                        "The request body is no longer guaranteed."
+                    },
                     Some(old_body.required.to_string()),
                     Some(new_body.required.to_string()),
-                    "Clients not sending a body will fail.",
-                    "Keep request bodies optional for compatibility.",
+                    if from_client {
+                        "Clients not sending a body will fail."
+                    } else {
+                        "Clients relying on the body may find it missing."
+                    },
+                    if from_client {
+                        "Keep request bodies optional for compatibility."
+                    } else {
+                        "Keep sending a body that clients may rely on."
+                    },
                     vec!["request".into()],
                 ));
             }
@@ -930,7 +1126,7 @@ fn compare_request_body(
                 &format!("{base} requestBody"),
                 &old_body.content,
                 &new_body.content,
-                true,
+                from_client,
                 ctx,
                 push,
             );
@@ -954,6 +1150,7 @@ fn compare_responses(
     base: &str,
     old: &Responses,
     new: &Responses,
+    from_client: bool,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
@@ -980,7 +1177,11 @@ fn compare_responses(
             "A documented response status was removed.",
             Some(removed.clone()),
             None,
-            "Clients expecting this status may fail error handling.",
+            if from_client {
+                "Clients answering with this status may be treated as failing."
+            } else {
+                "Clients expecting this status may fail error handling."
+            },
             "Document status code changes in release notes.",
             vec!["response".into(), "removed".into()],
         ));
@@ -1008,12 +1209,19 @@ fn compare_responses(
         let new_response = ctx.new_refs.response(new_map[code]);
         match (old_response, new_response) {
             (Ok(old_r), Ok(new_r)) => {
-                compare_headers(&response_path, &old_r.headers, &new_r.headers, ctx, push);
+                compare_headers(
+                    &response_path,
+                    &old_r.headers,
+                    &new_r.headers,
+                    from_client,
+                    ctx,
+                    push,
+                );
                 compare_media_types(
                     &response_path,
                     &old_r.content,
                     &new_r.content,
-                    false,
+                    from_client,
                     ctx,
                     push,
                 );
@@ -1039,6 +1247,7 @@ fn compare_headers(
     base: &str,
     old: &IndexMap<String, ReferenceOr<Header>>,
     new: &IndexMap<String, ReferenceOr<Header>>,
+    from_client: bool,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
@@ -1051,11 +1260,7 @@ fn compare_headers(
         let Some((_, new_header)) = new_map.get(key) else {
             let guaranteed = old_header.is_ok_and(|h| h.required);
             push(make_change(
-                if guaranteed {
-                    Severity::Breaking
-                } else {
-                    Severity::LikelyBreaking
-                },
+                removal_severity(from_client, guaranteed),
                 ChangeCategory::Header,
                 ChangeKind::Removed,
                 &path,
@@ -1063,8 +1268,12 @@ fn compare_headers(
                 "A documented response header was removed.",
                 Some(name.to_string()),
                 None,
-                "Clients reading this header may fail.",
-                "Keep sending headers that clients may rely on.",
+                if from_client {
+                    "Clients sending this header may break if server relied on it."
+                } else {
+                    "Clients reading this header may fail."
+                },
+                "Keep headers that the other side may rely on.",
                 vec!["response".into(), "header".into(), "removed".into()],
             ));
             continue;
@@ -1074,11 +1283,7 @@ fn compare_headers(
             (Ok(old_h), Ok(new_h)) => {
                 if old_h.required != new_h.required {
                     push(make_change(
-                        if new_h.required {
-                            Severity::Safe
-                        } else {
-                            Severity::Breaking
-                        },
+                        required_change_severity(from_client, new_h.required),
                         ChangeCategory::Header,
                         ChangeKind::Modified,
                         &path,
@@ -1090,16 +1295,24 @@ fn compare_headers(
                         "Response header required status changed.",
                         Some(old_h.required.to_string()),
                         Some(new_h.required.to_string()),
-                        if new_h.required {
-                            "The response now guarantees this header."
-                        } else {
-                            "Clients relying on this header may find it missing."
+                        match (from_client, new_h.required) {
+                            (true, true) => "Clients not sending this header will fail.",
+                            (true, false) => "Relaxing requirements improves compatibility.",
+                            (false, true) => "The response now guarantees this header.",
+                            (false, false) => "Clients relying on this header may find it missing.",
                         },
                         "Keep headers that responses already guarantee required.",
                         vec!["response".into(), "header".into()],
                     ));
                 }
-                compare_parameter_schema(&path, &old_h.format, &new_h.format, false, ctx, push);
+                compare_parameter_schema(
+                    &path,
+                    &old_h.format,
+                    &new_h.format,
+                    from_client,
+                    ctx,
+                    push,
+                );
             }
             (old_h, new_h) => {
                 compare_unresolved(ChangeCategory::Header, &path, old_h, new_h, push);
@@ -1107,10 +1320,12 @@ fn compare_headers(
         }
     }
 
-    for (key, (name, _)) in &new_map {
+    for (key, (name, header)) in &new_map {
         if !old_map.contains_key(key) {
+            let required = ctx.new_refs.header(header).is_ok_and(|h| h.required);
+            let severity = requirement_severity(from_client, required);
             push(make_change(
-                Severity::Safe,
+                severity,
                 ChangeCategory::Header,
                 ChangeKind::Added,
                 &format!("{base} header {name}"),
@@ -1118,7 +1333,11 @@ fn compare_headers(
                 "A new response header was documented.",
                 None,
                 Some(name.to_string()),
-                "Backward compatible addition.",
+                if severity == Severity::Breaking {
+                    "Clients not sending this header will fail."
+                } else {
+                    "Backward compatible addition."
+                },
                 "Document the new header for consumers.",
                 vec!["response".into(), "header".into(), "added".into()],
             ));
@@ -1180,6 +1399,15 @@ fn compare_media_types(
     for media in old_types.intersection(&new_types) {
         let old_schema = old[media].schema.as_ref();
         let new_schema = new[media].schema.as_ref();
+        // 3.0 describes binary content with a schema, and 3.1 by leaving the schema out.
+        let only = match (old_schema, new_schema) {
+            (Some(old), None) => Some((old, ctx.old_refs)),
+            (None, Some(new)) => Some((new, ctx.new_refs)),
+            _ => None,
+        };
+        if only.is_some_and(|(schema, refs)| is_binary(schema, refs)) {
+            continue;
+        }
         ctx.compare_schema_refs(
             &format!("{base}.{media}"),
             old_schema,
@@ -1188,6 +1416,18 @@ fn compare_media_types(
             push,
         );
     }
+}
+
+fn is_binary(schema: &ReferenceOr<Schema>, refs: &SpecRefs<'_>) -> bool {
+    let schema = match schema {
+        ReferenceOr::Item(schema) => Some(schema),
+        ReferenceOr::Reference { reference } => refs.resolve_schema(reference),
+    };
+    matches!(
+        schema.map(|schema| &schema.schema_kind),
+        Some(SchemaKind::Type(Type::String(string)))
+            if string.format == VariantOrUnknownOrEmpty::Item(StringFormat::Binary)
+    )
 }
 
 /// Accepted credential combinations: each maps scheme names to required scopes. No
@@ -1237,6 +1477,7 @@ fn compare_security(
     title: &str,
     old: &Security,
     new: &Security,
+    from_client: bool,
     push: &mut dyn FnMut(Change),
 ) {
     let old = security_alternatives(old);
@@ -1245,9 +1486,15 @@ fn compare_security(
         return;
     }
 
-    // Compatible when every credential set that used to be enough still is.
-    let compatible = old.iter().all(|had| {
-        new.iter().any(|needs| {
+    // Compatible when every credential set that used to be enough still is. If the server sends
+    // them, everything it may send now has to be enough for clients that check the old ones.
+    let (sent, accepted) = if from_client {
+        (&old, &new)
+    } else {
+        (&new, &old)
+    };
+    let compatible = sent.iter().all(|had| {
+        accepted.iter().any(|needs| {
             needs.iter().all(|(scheme, scopes)| {
                 had.get(scheme)
                     .is_some_and(|granted| scopes.is_subset(granted))
@@ -1267,10 +1514,11 @@ fn compare_security(
         "Authentication requirements changed.",
         Some(security_label(&old)),
         Some(security_label(&new)),
-        if compatible {
-            "Credentials that worked before are still accepted."
-        } else {
-            "Clients may be denied access or need new credentials."
+        match (compatible, from_client) {
+            (true, true) => "Credentials that worked before are still accepted.",
+            (true, false) => "The server still sends the credentials that clients check.",
+            (false, true) => "Clients may be denied access or need new credentials.",
+            (false, false) => "Clients may reject requests without the credentials they check.",
         },
         "Keep accepting existing credentials while clients migrate.",
         vec!["authentication".into()],

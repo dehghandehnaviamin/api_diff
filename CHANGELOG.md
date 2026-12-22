@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Either specification can be read from git as `REVISION:PATH`, such as `main:openapi.yaml`
 - SARIF results point at the file and line of the change and have a rule per kind of change
 - `$ref`s to other files are followed, as are references to any place inside a document
+- OpenAPI 3.1: lists of types, `const`, numeric exclusive bounds, keywords next to `$ref`,
+  `webhooks`, and the JSON Schema keywords that 3.0 does not have
+- Callbacks are compared
 - GitHub Action that compares with the target branch and comments on the pull request
 - Install with `cargo binstall`, Homebrew, or the `ghcr.io/dehghandehnaviamin/api_diff` image
 - Linux ARM64 binaries
@@ -26,13 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rust API: `Config::discover` returns a `Result`, and the theme in `ThemeConfig` and
   `OutputOptions` is a `theme::Theme`; `ParsedSpec` has other fields, the SARIF functions
   need the new specification, and `parser::parse_file` replaces the `cache` module
-
+- Moving a specification from 3.0 to 3.1 is not reported as a change
 - Linux binaries are static, so they run on any distribution
 
 ### Fixed
 
 - `@name` in a specification no longer notifies that person when the Markdown report is posted
   on GitHub
+- `allOf`, `anyOf`, and `oneOf` with a single branch are treated as the same thing
 - Specifications with a `$ref` to a callback can be read
 - Renaming a path parameter is reported as a rename instead of a removed and an added endpoint
 
