@@ -28,7 +28,7 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 | --------------------------- | ------------------------------------------------------------------------------------- |
 | **Change detection**        | Endpoints, parameters, bodies, response headers, schemas, auth, servers, tags         |
 | **OpenAPI versions**        | 3.0; 3.1 with [limitations](#openapi-31-support)                                      |
-| **Schema `$ref` handling**  | `$ref` resolution and deep schema diffing                                             |
+| **Schema `$ref` handling**  | Deep schema diffing across `$ref`s, also to [other files](#specifications-in-several-files) |
 | **Direction-aware**         | Judges shared schemas by [how they are used](#how-severity-is-decided)                |
 | **Severity classification** | `BREAKING` · `LIKELY BREAKING` · `WARNING` · `SAFE` · `INFORMATION`                   |
 | **Semantic versioning**     | Automatic `PATCH` / `MINOR` / `MAJOR` recommendation with explanation                 |
@@ -301,8 +301,17 @@ A configuration file that cannot be read, or that has unknown settings, is an er
 - **Ignored, so changes to them are not reported:** `webhooks` and JSON Schema keywords that
   3.0 does not have, such as `const`, `$defs`, `prefixItems`, and `if` / `then` / `else`.
 
-External `$ref`s (other files or URLs) are not followed in any version. They are listed in a
-warning; bundle the specification into one file to compare them.
+## Specifications in several files
+
+`$ref`s to other files are followed, also when the specification is read from git, where they are
+read from the same revision. There is no need to bundle anything.
+
+- Schemas from other files appear in reports under their short name, such as
+  `components.schemas.Pet` for `models.yaml#/Pet`, or under their full location if two have the
+  same name.
+- Files have to be in the directory of the specification or below the working directory. This
+  keeps a specification from someone else from pulling other files on your machine into a report.
+- URLs are not downloaded. References that could not be followed are listed in a warning.
 
 
 

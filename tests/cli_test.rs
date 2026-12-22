@@ -160,3 +160,45 @@ fn compares_with_a_git_revision_and_places_sarif_results() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("nope"));
 }
+
+#[test]
+fn follows_files_in_a_git_revision_and_places_results_in_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let api = dir.path().join("api");
+    std::fs::create_dir(&api).expect("mkdir");
+    let spec = r##"openapi: 3.0.3
+info: { title: T, version: "1" }
+paths:
+  /pets:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json: { schema: { $ref: "models/pet.yaml" } }
+"##;
+    write(&api, "openapi.yaml", spec);
+    std::fs::create_dir(api.join("models")).expect("mkdir");
+    let pet = |ty: &str| format!("type: object\nproperties:\n  name:\n    type: {ty}\n");
+    write(&api, "models/pet.yaml", &pet("string"));
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "old"]);
+    write(&api, "models/pet.yaml", &pet("integer"));
+
+    let args = [
+        "HEAD:api/openapi.yaml",
+        "api/openapi.yaml",
+        "--sarif",
+        "r.sarif",
+    ];
+    let output = run(dir.path(), &args);
+    assert!(output.status.success(), "{output:?}");
+    let sarif = std::fs::read_to_string(dir.path().join("r.sarif")).expect("sarif");
+    let sarif: serde_json::Value = serde_json::from_str(&sarif).expect("json");
+    let results = sarif["runs"][0]["results"].as_array().expect("results");
+    assert_eq!(results.len(), 1, "{results:?}");
+    let place = &results[0]["locations"][0]["physicalLocation"];
+    assert_eq!(place["artifactLocation"]["uri"], "api/models/pet.yaml");
+    assert_eq!(place["region"]["startLine"], 3);
+}

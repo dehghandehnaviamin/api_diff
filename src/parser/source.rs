@@ -2,7 +2,7 @@
 
 use crate::errors::{ApiDiffError, Result};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +75,74 @@ impl Source {
         }
     }
 
+    /// The source of a file that is named relative to this one, or `None` for URLs and absolute
+    /// paths.
+    pub fn join(&self, file: &str) -> Option<Self> {
+        if file.contains("://") || file.starts_with('/') || Path::new(file).is_absolute() {
+            return None;
+        }
+        Some(match self {
+            Self::File(path) => {
+                let directory = path.parent().unwrap_or(Path::new(""));
+                Self::File(clean(&directory.join(file)))
+            }
+            Self::Git { revision, path } => {
+                let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
+                Self::Git {
+                    revision: revision.clone(),
+                    path: normalize(&format!("{directory}/{file}"))?,
+                }
+            }
+        })
+    }
+
+    /// Files may only refer to others in the directory of the specification or the working
+    /// directory. Otherwise, a specification from someone else could put any file that this
+    /// user can read into a report. A git revision has nothing but the repository to read.
+    pub fn allowed_from(&self, root: &Self) -> Result<()> {
+        let (Self::File(path), Self::File(root)) = (self, root) else {
+            return Ok(());
+        };
+        let canonical = |path: &Path| {
+            let path = if path.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                path
+            };
+            path.canonicalize().map_err(|source| ApiDiffError::IoRead {
+                path: path.to_path_buf(),
+                source,
+            })
+        };
+        let file = canonical(path)?;
+        let directory = root.parent().unwrap_or(Path::new(""));
+        for allowed in [directory, Path::new(".")] {
+            if canonical(allowed).is_ok_and(|allowed| file.starts_with(allowed)) {
+                return Ok(());
+            }
+        }
+        Err(ApiDiffError::Other(format!(
+            "did not read '{}', which is outside of the working directory and the directory of \
+             the specification",
+            path.display()
+        )))
+    }
+
+    /// The path of this file from the directory of `root`, with `/` between its parts.
+    pub fn relative_to(&self, root: &Self) -> String {
+        let directory = clean(root.path().parent().unwrap_or(Path::new("")));
+        let path = clean(self.path());
+        let mut from = directory.components().peekable();
+        let mut to = path.components().peekable();
+        while from.peek().is_some() && from.peek() == to.peek() {
+            from.next();
+            to.next();
+        }
+        let up = from.map(|_| "..".into());
+        let down = to.map(|part| part.as_os_str().to_string_lossy());
+        up.chain(down).collect::<Vec<_>>().join("/")
+    }
+
     /// The path of the file, without the revision.
     pub fn path(&self) -> &Path {
         match self {
@@ -97,6 +165,23 @@ fn normalize(path: &str) -> Option<String> {
         }
     }
     Some(parts.join("/"))
+}
+
+/// Resolves `.` and `..` without looking at the file system. Leading `..` are kept.
+fn clean(path: &Path) -> PathBuf {
+    let mut cleaned = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(cleaned.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                cleaned.pop();
+            }
+            part => cleaned.push(part),
+        }
+    }
+    cleaned
 }
 
 fn git(args: &[&str]) -> Result<String> {
@@ -146,6 +231,32 @@ mod tests {
         for arg in ["a.yaml", "missing/a.yaml", r"C:\specs\a.yaml", "C:/a.yaml"] {
             assert_eq!(parse(arg).expect("file"), Source::File(arg.into()));
         }
+    }
+
+    #[test]
+    fn joins_and_relates_files() {
+        let file = |path: &str| Source::File(path.into());
+        let root = file("api/openapi.yaml");
+        assert_eq!(root.join("./x/../pet.yaml"), Some(file("api/pet.yaml")));
+        assert_eq!(root.join("../../pet.yaml"), Some(file("../pet.yaml")));
+        assert_eq!(root.join("https://example.com/pet.yaml"), None);
+        assert_eq!(root.join("/etc/passwd"), None);
+        assert_eq!(file("api/x/pet.yaml").relative_to(&root), "x/pet.yaml");
+        assert_eq!(
+            file("common/pet.yaml").relative_to(&root),
+            "../common/pet.yaml"
+        );
+
+        let git = parse("main:api/openapi.yaml").expect("git");
+        assert_eq!(
+            git.join("../pet.yaml"),
+            Some(parse("main:pet.yaml").expect("git"))
+        );
+        assert_eq!(git.join("../../pet.yaml"), None);
+        assert_eq!(
+            parse("main:pet.yaml").expect("git").relative_to(&git),
+            "../pet.yaml"
+        );
     }
 
     #[test]
