@@ -13,7 +13,7 @@ pub const TYPES: &str = "x-api-diff-types";
 pub const KEYWORDS: &str = "x-api-diff-keywords";
 
 /// Keywords that are moved to [`KEYWORDS`].
-const EXTRA: [&str; 19] = [
+const EXTRA: [&str; 18] = [
     "$dynamicRef",
     "contains",
     "contentEncoding",
@@ -33,7 +33,6 @@ const EXTRA: [&str; 19] = [
     "unevaluatedProperties",
     // Not used by 3.1 itself, but still common in schemas written for older drafts.
     "additionalItems",
-    "dependencies",
 ];
 
 /// Keywords that describe a schema without affecting which values are valid.
@@ -132,10 +131,12 @@ fn lower_schema(value: &mut Value) {
     schema.remove("$defs");
     schema.remove("definitions");
 
+    let was_nullable = schema.get("nullable") == Some(&Value::Bool(true));
     lower_null_branches(schema);
     lower_reference(schema);
+    let any_type = !schema.contains_key("type");
     lower_types(schema);
-    lower_enum(schema);
+    lower_enum(schema, any_type, was_nullable);
     lower_exclusive_bound(schema, "minimum", "exclusiveMinimum", |bound, limit| {
         bound >= limit
     });
@@ -143,6 +144,7 @@ fn lower_schema(value: &mut Value) {
         bound <= limit
     });
     lower_content(schema);
+    lower_dependencies(schema);
 
     // Without anything that evaluates properties elsewhere, these mean the same.
     let combines = [
@@ -188,19 +190,61 @@ fn allows_only_null(schema: &Value) -> bool {
     let Value::Object(schema) = schema else {
         return false;
     };
-    let null_type = match schema.get("type") {
-        Some(Value::String(ty)) => ty == "null",
-        Some(Value::Array(types)) => types.len() == 1 && types[0] == "null",
+    // Each of these has to allow null, and one of them nothing else.
+    let mut only = false;
+    for (key, value) in schema {
+        let (null, count) = match (key.as_str(), value) {
+            ("type", Value::Array(types)) => (types.contains(&"null".into()), types.len()),
+            ("type", ty) => (ty == "null", 1),
+            ("const", value) => (value.is_null(), 1),
+            ("enum", Value::Array(values)) => (values.contains(&Value::Null), values.len()),
+            (key, _) if is_annotation(key) => continue,
+            _ => return false,
+        };
+        if !null {
+            return false;
+        }
+        only |= count == 1;
+    }
+    only
+}
+
+/// Whether null is valid for a branch, as far as that can be told without following references.
+fn allows_null(schema: &Value) -> bool {
+    match schema {
+        Value::Bool(anything) => *anything,
+        Value::Object(schema) => schema.iter().all(|(key, value)| match key.as_str() {
+            "type" => match value {
+                Value::Array(types) => types.contains(&"null".into()),
+                ty => ty == "null",
+            },
+            "enum" => value.as_array().is_some_and(|v| v.contains(&Value::Null)),
+            "const" => value.is_null(),
+            "$ref" | "$dynamicRef" | "allOf" | "anyOf" | "oneOf" | "not" | "if" => false,
+            // The others only apply to values of a certain type.
+            _ => true,
+        }),
         _ => false,
+    }
+}
+
+/// Allows nothing but `value`, in addition to what the schema already demands.
+fn restrict_to(schema: &mut Map<String, Value>, value: Value) {
+    let allowed = match schema.get("enum") {
+        Some(Value::Array(values)) => values.contains(&value),
+        _ => true,
     };
-    let null_value =
-        schema.get("const") == Some(&Value::Null) || schema.get("enum") == Some(&json!([null]));
-    null_type || null_value
+    if allowed {
+        schema.insert("enum".into(), json!([value]));
+    } else {
+        // Nothing is left, which an empty `enum` would not say in 3.0.
+        add_to_all_of(schema, json!({ "not": {} }));
+    }
 }
 
 /// `anyOf: [X, {type: null}]` is how 3.1 makes something nullable that is not a plain type.
 fn lower_null_branches(schema: &mut Map<String, Value>) {
-    let allows_null = match schema.get("type") {
+    let type_allows_null = match schema.get("type") {
         None => true,
         Some(Value::Array(types)) => types.contains(&"null".into()),
         Some(_) => false,
@@ -210,6 +254,11 @@ fn lower_null_branches(schema: &mut Map<String, Value>) {
             continue;
         };
         let count = branches.len();
+        // If null matches two branches of `oneOf`, it is not valid.
+        let matches = branches.iter().filter(|branch| allows_null(branch)).count();
+        if keyword == "oneOf" && matches > 1 {
+            continue;
+        }
         branches.retain(|branch| !allows_only_null(branch));
         if branches.len() == count {
             continue;
@@ -220,7 +269,7 @@ fn lower_null_branches(schema: &mut Map<String, Value>) {
             None
         };
         let empty = branches.is_empty();
-        if allows_null {
+        if type_allows_null {
             schema.insert("nullable".into(), Value::Bool(true));
         }
         match only {
@@ -230,7 +279,7 @@ fn lower_null_branches(schema: &mut Map<String, Value>) {
             }
             None if empty => {
                 schema.remove(keyword);
-                schema.insert("enum".into(), json!([null]));
+                restrict_to(schema, Value::Null);
             }
             None => {}
         }
@@ -239,13 +288,27 @@ fn lower_null_branches(schema: &mut Map<String, Value>) {
 
 /// Puts the only remaining branch into the schema itself, as 3.0 documents are written.
 fn merge_branch(schema: &mut Map<String, Value>, branch: Value) {
+    // Next to other keywords, those of the branch could mean something else, as
+    // `additionalProperties` depends on `properties`. `not` and `if` could exclude null.
+    let is_alone = schema
+        .keys()
+        .all(|key| key == "nullable" || is_annotation(key));
     match branch {
-        Value::Object(branch)
-            if !branch.contains_key("$ref")
-                && branch
-                    .keys()
-                    .all(|key| is_annotation(key) || !schema.contains_key(key)) =>
+        Value::Object(mut branch)
+            if is_alone
+                && !["$ref", "not", "if"]
+                    .iter()
+                    .any(|key| branch.contains_key(*key)) =>
         {
+            // Null is allowed next to what the branch allows.
+            if let Some(value) = branch.remove("const") {
+                restrict_to(&mut branch, value);
+            }
+            if let Some(Value::Array(values)) = branch.get_mut("enum") {
+                if !values.contains(&Value::Null) {
+                    values.push(Value::Null);
+                }
+            }
             for (key, value) in branch {
                 schema.entry(key).or_insert(value);
             }
@@ -279,9 +342,7 @@ fn lower_types(schema: &mut Map<String, Value>) {
     match &types[..] {
         // An empty list allows nothing, but it is invalid and says nothing about the intent.
         [] if count == 0 => {}
-        [] => {
-            schema.insert("enum".into(), json!([null]));
-        }
+        [] => restrict_to(schema, Value::Null),
         [only] => {
             schema.insert("type".into(), only.as_str().into());
         }
@@ -291,12 +352,44 @@ fn lower_types(schema: &mut Map<String, Value>) {
     }
 }
 
-fn lower_enum(schema: &mut Map<String, Value>) {
+/// In 3.1, null has to be allowed by both the type and the enum. `any_type` is whether there was
+/// no `type`. `nullable` is not part of 3.1, but if it was there anyway, it is meant like in 3.0,
+/// where many leave null out of the enum.
+fn lower_enum(schema: &mut Map<String, Value>, any_type: bool, was_nullable: bool) {
     if let Some(value) = schema.remove("const") {
-        if value.is_null() {
-            schema.insert("nullable".into(), Value::Bool(true));
+        restrict_to(schema, value);
+    }
+    let nullable = schema.get("nullable") == Some(&Value::Bool(true));
+    let Some(Value::Array(values)) = schema.get_mut("enum") else {
+        return;
+    };
+    let has_null = values.contains(&Value::Null);
+    let allows_null = has_null && (any_type || nullable);
+    if has_null && !allows_null && values.len() > 1 {
+        values.retain(|value| !value.is_null());
+    }
+    if allows_null {
+        schema.insert("nullable".into(), Value::Bool(true));
+    } else if !was_nullable {
+        schema.remove("nullable");
+    }
+}
+
+/// Older drafts have one keyword for what are two now.
+fn lower_dependencies(schema: &mut Map<String, Value>) {
+    let Some(Value::Object(dependencies)) = schema.remove("dependencies") else {
+        return;
+    };
+    for (property, dependency) in dependencies {
+        let keyword = if dependency.is_array() {
+            "dependentRequired"
+        } else {
+            "dependentSchemas"
+        };
+        let entries = schema.entry(keyword).or_insert_with(|| json!({}));
+        if let Value::Object(entries) = entries {
+            entries.entry(property).or_insert(dependency);
         }
-        schema.insert("enum".into(), json!([value]));
     }
 }
 
@@ -347,6 +440,21 @@ fn move_extra_keywords(value: &mut Value) {
     let Value::Object(schema) = value else {
         return;
     };
+    // These have no effect without the keyword that they belong to.
+    if !schema.contains_key("then") && !schema.contains_key("else") {
+        schema.remove("if");
+    }
+    for (keyword, owner) in [
+        ("then", "if"),
+        ("else", "if"),
+        ("minContains", "contains"),
+        ("maxContains", "contains"),
+        ("contentSchema", "contentMediaType"),
+    ] {
+        if !schema.contains_key(owner) {
+            schema.remove(keyword);
+        }
+    }
     let extra: Map<_, _> = EXTRA
         .iter()
         .filter_map(|key| Some((key.to_string(), schema.remove(*key)?)))
@@ -421,6 +529,66 @@ mod tests {
             (
                 json!({ "type": "object", "additionalProperties": false }),
                 json!({ "type": "object", "additionalProperties": false }),
+            ),
+            (
+                json!({ "type": ["string", "null"], "contentMediaType": "application/octet-stream" }),
+                json!({ "type": "string", "nullable": true, "format": "binary" }),
+            ),
+            (
+                json!({ "type": ["string", "null"], "enum": ["a"] }),
+                json!({ "type": "string", "enum": ["a"] }),
+            ),
+            (
+                json!({ "type": "string", "enum": ["a", null] }),
+                json!({ "type": "string", "enum": ["a"] }),
+            ),
+            (
+                json!({ "type": "string", "const": null }),
+                json!({ "type": "string", "enum": [null] }),
+            ),
+            (
+                json!({ "enum": ["a", "b"], "const": "a" }),
+                json!({ "enum": ["a"] }),
+            ),
+            (
+                json!({ "enum": ["a"], "const": "b" }),
+                json!({ "enum": ["a"], "allOf": [{ "not": {} }] }),
+            ),
+            (
+                json!({ "anyOf": [{ "type": "string", "const": "a" }, { "type": "null" }] }),
+                json!({ "type": "string", "nullable": true, "enum": ["a", null] }),
+            ),
+            (
+                json!({ "oneOf": [{ "type": ["string", "null"] }, { "type": "null" }] }),
+                json!({ "oneOf": [
+                    { "type": "string", "nullable": true },
+                    { "nullable": true, "enum": [null] },
+                ] }),
+            ),
+            (
+                json!({ "anyOf": [{ "type": "string" }, { "type": "null", "not": { "type": "null" } }] }),
+                json!({ "anyOf": [
+                    { "type": "string" },
+                    { "nullable": true, "enum": [null], "not": { "nullable": true, "enum": [null] } },
+                ] }),
+            ),
+            (
+                json!({
+                    "additionalProperties": false,
+                    "anyOf": [{ "properties": { "a": true } }, { "type": "null" }],
+                }),
+                json!({
+                    "additionalProperties": false,
+                    "allOf": [{ "properties": { "a": {} } }],
+                    "nullable": true,
+                }),
+            ),
+            (
+                json!({ "dependencies": { "a": ["b"], "c": { "const": 1 } }, "then": true, "minContains": 2 }),
+                json!({ KEYWORDS: {
+                    "dependentRequired": { "a": ["b"] },
+                    "dependentSchemas": { "c": { "enum": [1] } },
+                } }),
             ),
             (
                 json!({ "type": "object", "unevaluatedProperties": false }),

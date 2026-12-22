@@ -1400,10 +1400,13 @@ fn compare_media_types(
         let old_schema = old[media].schema.as_ref();
         let new_schema = new[media].schema.as_ref();
         // 3.0 describes binary content with a schema, and 3.1 by leaving the schema out.
-        if let (None, Some(only)) | (Some(only), None) = (old_schema, new_schema) {
-            if is_binary(only) {
-                continue;
-            }
+        let only = match (old_schema, new_schema) {
+            (Some(old), None) => Some((old, ctx.old_refs)),
+            (None, Some(new)) => Some((new, ctx.new_refs)),
+            _ => None,
+        };
+        if only.is_some_and(|(schema, refs)| is_binary(schema, refs)) {
+            continue;
         }
         ctx.compare_schema_refs(
             &format!("{base}.{media}"),
@@ -1415,13 +1418,14 @@ fn compare_media_types(
     }
 }
 
-fn is_binary(schema: &ReferenceOr<Schema>) -> bool {
-    let ReferenceOr::Item(schema) = schema else {
-        return false;
+fn is_binary(schema: &ReferenceOr<Schema>, refs: &SpecRefs<'_>) -> bool {
+    let schema = match schema {
+        ReferenceOr::Item(schema) => Some(schema),
+        ReferenceOr::Reference { reference } => refs.resolve_schema(reference),
     };
     matches!(
-        &schema.schema_kind,
-        SchemaKind::Type(Type::String(string))
+        schema.map(|schema| &schema.schema_kind),
+        Some(SchemaKind::Type(Type::String(string)))
             if string.format == VariantOrUnknownOrEmpty::Item(StringFormat::Binary)
     )
 }

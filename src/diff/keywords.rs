@@ -6,7 +6,7 @@ use crate::diff::schema::{
 };
 use crate::diff::types::{Change, Severity};
 use crate::parser::lower::{KEYWORDS, TYPES};
-use openapiv3::{ReferenceOr, Schema};
+use openapiv3::{AnySchema, ReferenceOr, Schema, SchemaKind, Type};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -38,12 +38,37 @@ pub fn subschemas(schema: &Schema) -> Vec<ReferenceOr<Schema>> {
             ("patternProperties" | "dependentSchemas", Value::Object(map)) => {
                 map.values().collect()
             }
-            ("dependentRequired" | "dependencies", _) => Vec::new(),
+            ("dependentRequired", _) => Vec::new(),
             (_, value) => vec![value],
         };
         values.into_iter().filter_map(parse)
     });
     nested.collect()
+}
+
+/// What the items after `prefixItems` can be.
+#[derive(Clone, Copy, PartialEq)]
+enum Rest {
+    Anything,
+    Something,
+    Nothing,
+}
+
+fn rest(schema: &Schema) -> Rest {
+    let items = match &schema.schema_kind {
+        SchemaKind::Type(Type::Array(array)) => array.items.as_ref(),
+        SchemaKind::Any(any) => any.items.as_ref(),
+        _ => None,
+    };
+    match items {
+        None => Rest::Anything,
+        Some(ReferenceOr::Reference { .. }) => Rest::Something,
+        Some(ReferenceOr::Item(items)) => match &items.schema_kind {
+            SchemaKind::Any(any) if *any == AnySchema::default() => Rest::Anything,
+            SchemaKind::Not { .. } => Rest::Nothing,
+            _ => Rest::Something,
+        },
+    }
 }
 
 pub fn compare(
@@ -55,6 +80,7 @@ pub fn compare(
     push: &mut dyn FnMut(Change),
 ) {
     let empty = Map::new();
+    let rest = (rest(old), rest(new));
     let (old, new) = (
         keywords(old).unwrap_or(&empty),
         keywords(new).unwrap_or(&empty),
@@ -70,6 +96,7 @@ pub fn compare(
             ctx,
             path,
             name,
+            rest,
             request,
             push,
         };
@@ -82,6 +109,8 @@ struct Comparison<'a, 'c> {
     ctx: &'a SchemaCompareCtx<'c>,
     path: &'a str,
     name: &'a str,
+    /// The rest of the items in the old and the new schema.
+    rest: (Rest, Rest),
     request: bool,
     push: &'a mut dyn FnMut(Change),
 }
@@ -92,19 +121,33 @@ impl Comparison<'_, '_> {
             return;
         }
         match (self.name, old, new) {
-            ("minContains", _, _) => self.bound(old, new, Bound::Lower),
+            ("minContains", _, _) => {
+                let default = Value::from(1);
+                self.bound(old.or(Some(&default)), new.or(Some(&default)), Bound::Lower);
+            }
             ("maxContains", _, _) => self.bound(old, new, Bound::Upper),
             ("dependentRequired", _, _) => {
                 let relaxed = requires_no_more(old, new);
                 self.changed(old, new, relaxed);
             }
-            ("prefixItems", Some(Value::Array(old)), Some(Value::Array(new))) => {
-                for (index, (old, new)) in old.iter().zip(new).enumerate() {
+            ("prefixItems", _, _) => {
+                let list = |value: Option<&Value>| {
+                    let items = value.and_then(Value::as_array);
+                    items.cloned().unwrap_or_default()
+                };
+                let (old, new) = (list(old), list(new));
+                for (index, (old, new)) in old.iter().zip(&new).enumerate() {
                     self.nested(&format!("prefixItems[{index}]"), old, new);
                 }
                 if old.len() != new.len() {
+                    // The positions that only one side lists are described by the other's rest.
+                    let relaxed = if new.len() < old.len() {
+                        self.rest.1 == Rest::Anything
+                    } else {
+                        self.rest.0 == Rest::Nothing
+                    };
                     let (old, new) = (old.len().into(), new.len().into());
-                    self.changed(Some(&old), Some(&new), false);
+                    self.changed(Some(&old), Some(&new), relaxed);
                 }
             }
             (

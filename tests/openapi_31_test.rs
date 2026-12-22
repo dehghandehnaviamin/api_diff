@@ -162,7 +162,17 @@ fn keywords_that_3_0_does_not_have_are_compared() {
     use Severity::{Breaking, LikelyBreaking, Safe, Warning};
     let string = json!({ "type": "string" });
     let integer = json!({ "type": "integer" });
-    let schema = |keyword: &str, value: Value| json!({ keyword: value });
+    // Some keywords do nothing without another one.
+    let schema = |keyword: &str, value: Value| {
+        let mut schema = match keyword {
+            "if" => json!({ "then": {} }),
+            "then" => json!({ "if": {} }),
+            "minContains" | "maxContains" => json!({ "contains": {} }),
+            _ => json!({}),
+        };
+        schema[keyword] = value;
+        schema
+    };
     for (keyword, old, new, place, expected) in [
         (
             "prefixItems",
@@ -259,7 +269,9 @@ fn keywords_that_3_0_does_not_have_are_compared() {
         let (old, new) = (schema(keyword, old), schema(keyword, new));
         assert_eq!(severities(&old, &new, place), expected, "{old} → {new}");
         // Neither side has to have the keyword.
-        let report = compare(&request(json!({})), &request(new.clone()));
+        let mut without = new.clone();
+        without.as_object_mut().expect("object").remove(keyword);
+        let report = compare(&request(without), &request(new.clone()));
         assert_eq!(report.changes.len(), 1, "{new}: {:#?}", report.changes);
     }
 }
@@ -474,4 +486,79 @@ fn compositions_that_contain_themselves_end() {
         compare(&plain, &recursive);
         compare(&recursive, &plain);
     }
+}
+
+#[test]
+fn shorter_tuples_are_judged_by_the_other_items() {
+    use Severity::{LikelyBreaking, Safe, Warning};
+    let tuple = |count: usize, items: Value| json!({ "type": "array", "prefixItems": vec![json!({ "type": "string" }); count], "items": items });
+    for (items, shorter, longer) in [
+        (json!(true), Safe, LikelyBreaking),
+        (json!(false), LikelyBreaking, Safe),
+        (json!({ "type": "integer" }), LikelyBreaking, LikelyBreaking),
+    ] {
+        let (one, two) = (tuple(1, items.clone()), tuple(2, items));
+        assert_eq!(severities(&two, &one, ".prefixItems"), (shorter, Warning));
+        assert_eq!(severities(&one, &two, ".prefixItems"), (longer, Warning));
+    }
+}
+
+#[test]
+fn spellings_with_the_same_meaning_are_equal() {
+    let string = json!({ "type": "string" });
+    for (old, new) in [
+        (
+            json!({ "contains": string }),
+            json!({ "contains": string, "minContains": 1 }),
+        ),
+        (json!({ "if": string }), json!({})),
+        (json!({ "maxContains": 1 }), json!({ "maxContains": 2 })),
+        (
+            json!({ "dependencies": { "a": ["b"], "c": string } }),
+            json!({ "dependentRequired": { "a": ["b"] }, "dependentSchemas": { "c": string } }),
+        ),
+    ] {
+        let report = compare(&request(old), &request(new));
+        assert!(report.changes.is_empty(), "{:#?}", report.changes);
+    }
+}
+
+#[test]
+fn null_in_an_enum_counts_in_3_1() {
+    let without = json!({ "type": ["string", "null"], "enum": ["a"] });
+    let with = json!({ "type": ["string", "null"], "enum": ["a", null] });
+    assert_eq!(
+        severities(&without, &with, ""),
+        (Severity::Safe, Severity::Breaking)
+    );
+}
+
+#[test]
+fn a_named_binary_schema_can_be_left_out() {
+    let spec = |version: &str, media: Value| {
+        document(
+            version,
+            json!({ "/a": { "post": {
+                "requestBody": { "content": { "application/octet-stream": media } },
+                "responses": { "200": { "description": "ok" } },
+            } } }),
+            json!({ "File": { "type": "string", "format": "binary" } }),
+        )
+    };
+    let named = json!({ "schema": { "$ref": "#/components/schemas/File" } });
+    let report = compare(&spec("3.0.3", named), &spec("3.1.0", json!({})));
+    assert!(report.changes.is_empty(), "{:#?}", report.changes);
+}
+
+#[test]
+fn references_in_additional_items_are_followed() {
+    let spec = |ty: &str| {
+        let mut spec = request(json!({ "type": "array", "additionalItems": {
+            "$ref": "#/x-types/Id",
+        } }));
+        spec["x-types"] = json!({ "Id": { "type": ty } });
+        spec
+    };
+    let report = compare(&spec("string"), &spec("integer"));
+    assert_eq!(report.changes.len(), 1, "{:#?}", report.changes);
 }

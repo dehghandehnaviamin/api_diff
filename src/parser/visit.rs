@@ -70,10 +70,13 @@ fn field(kind: Kind, key: &str) -> Option<(Shape, Kind)> {
             | "else"
             | "unevaluatedItems"
             | "unevaluatedProperties"
-            | "contentSchema",
+            | "contentSchema"
+            | "additionalItems",
         ) => (One, Schema),
         (Schema, "allOf" | "oneOf" | "anyOf" | "prefixItems") => (List, Schema),
-        (Schema, "properties" | "patternProperties" | "dependentSchemas") => (Map, Schema),
+        (Schema, "properties" | "patternProperties" | "dependentSchemas" | "dependencies") => {
+            (Map, Schema)
+        }
         _ => return None,
     })
 }
