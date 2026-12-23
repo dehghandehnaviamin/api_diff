@@ -3,7 +3,9 @@ FROM alpine:3.22
 ARG TARGETARCH
 # git is for reading specifications as REVISION:PATH. The mounted repository usually belongs to
 # another user, which git refuses unless told otherwise.
-RUN apk add --no-cache git && git config --system --add safe.directory '*'
+# curl and jq are for the comment on GitLab merge requests.
+RUN apk add --no-cache git curl jq && git config --system --add safe.directory '*'
 COPY dist/$TARGETARCH/api_diff /usr/local/bin/api_diff
+COPY gitlab/compare.sh /usr/local/bin/api_diff_gitlab
 WORKDIR /work
 ENTRYPOINT ["api_diff"]

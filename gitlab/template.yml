@@ -1,0 +1,58 @@
+# Finds breaking changes of an OpenAPI specification in merge requests. In .gitlab-ci.yml:
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/dehghandehnaviamin/api_diff/v0.4.0/gitlab/template.yml
+#       inputs:
+#         spec: openapi.yaml
+spec:
+  inputs:
+    spec:
+      description: Path of the specification, from the root of the repository
+    old:
+      description: >-
+        What to compare with: a file, or REVISION:PATH. By default, the same file on the target
+        branch of the merge request
+      default: ""
+    fail-on:
+      description: Fail merge requests with changes of this severity or worse
+      default: breaking
+      options: [breaking, likely-breaking, warning, none]
+    config:
+      description: Path of the configuration file (by default api_diff.toml, if there is one)
+      default: ""
+    job-name:
+      description: Name of the job. Each specification needs a job of its own
+      default: api-compatibility
+    stage:
+      description: Stage of the job
+      default: test
+    image:
+      description: Image to use, such as a copy in the registry of your own server
+      default: ghcr.io/dehghandehnaviamin/api_diff:0.4.0
+---
+"$[[ inputs.job-name ]]":
+  stage: "$[[ inputs.stage ]]"
+  image:
+    name: "$[[ inputs.image ]]"
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0" # the target branch is read from git
+    API_DIFF_SPEC: "$[[ inputs.spec ]]"
+    API_DIFF_OLD: "$[[ inputs.old ]]"
+    API_DIFF_FAIL_ON: "$[[ inputs.fail-on ]]"
+    API_DIFF_CONFIG: "$[[ inputs.config ]]"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Merge requests only show Code Quality findings if the target branch has a report as well.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  interruptible: true
+  script:
+    - api_diff_gitlab
+  artifacts:
+    when: always
+    expose_as: API changes
+    paths:
+      - api-diff.html
+      - api-diff.md
+    reports:
+      codequality: api-diff-code-quality.json

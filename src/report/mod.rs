@@ -1,3 +1,5 @@
+pub mod code_quality;
+mod finding;
 pub mod html;
 pub mod json;
 pub mod markdown;
@@ -33,6 +35,12 @@ pub fn write_html(report: &DiffReport, path: &Path, options: ReportOptions) -> R
 /// `new` is the new specification, which results are placed in.
 pub fn write_sarif(report: &DiffReport, new: &ParsedSpec, path: &Path) -> Result<()> {
     let content = sarif::render(report, new)?;
+    write_file(path, content)
+}
+
+/// `new` is the new specification, which findings are placed in.
+pub fn write_code_quality(report: &DiffReport, new: &ParsedSpec, path: &Path) -> Result<()> {
+    let content = code_quality::render(report, new)?;
     write_file(path, content)
 }
 

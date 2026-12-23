@@ -46,6 +46,10 @@ pub struct OutputOptions {
     #[arg(long, value_name = "FILE")]
     pub sarif: Option<PathBuf>,
 
+    /// Write Code Quality report for GitLab merge requests
+    #[arg(long, value_name = "FILE")]
+    pub code_quality: Option<PathBuf>,
+
     /// Write CSV export
     #[arg(long, value_name = "FILE")]
     pub csv: Option<PathBuf>,

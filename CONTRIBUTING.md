@@ -29,7 +29,7 @@ parser/       → OpenAPI ingestion (YAML/JSON)
 diff/         → change detection engine
 compatibility/→ scoring, semver, rule application
 rules/        → custom compatibility hooks
-report/       → JSON, Markdown, HTML, SARIF, TUI
+report/       → JSON, Markdown, HTML, SARIF, Code Quality, TUI
 config/       → api_diff.toml
 theme/        → shared severity styling
 ```

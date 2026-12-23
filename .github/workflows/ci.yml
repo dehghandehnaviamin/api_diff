@@ -73,7 +73,7 @@ jobs:
           test "$BUMP" = MAJOR
           test -s api_diff.sarif
           bash -n action/*.sh packaging/*.sh
-          shellcheck action/*.sh packaging/*.sh
+          shellcheck action/*.sh packaging/*.sh gitlab/*.sh
 
   action-install:
     name: Install action (${{ matrix.os }})
@@ -98,6 +98,17 @@ jobs:
         env:
           BUMP: ${{ steps.compare.outputs.version-bump }}
         run: test "$BUMP" = MAJOR
+
+  gitlab:
+    name: GitLab job
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build && echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - name: Run it against a stand-in for a GitLab server
+        run: gitlab/test.py
 
   msrv:
     name: Minimum Rust version
