@@ -1,12 +1,14 @@
 //! Compares the JSON Schema keywords of OpenAPI 3.1 that the 3.0 model has no place for.
 //! [`crate::parser::lower`] keeps them in extensions of the schema.
 
+use crate::diff::resolve::SpecRefs;
 use crate::diff::schema::{
-    compare_bound, constraint_severity, push_constraint_change, Bound, SchemaCompareCtx,
+    compare_bound, constraint_severity, push_constraint_change, Accepts, Bound, Effect,
+    SchemaCompareCtx,
 };
 use crate::diff::types::{Change, Severity};
 use crate::parser::lower::{KEYWORDS, TYPES};
-use openapiv3::{AnySchema, ReferenceOr, Schema, SchemaKind, Type};
+use openapiv3::{AdditionalProperties, ReferenceOr, Schema, SchemaKind, Type};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -25,6 +27,11 @@ fn parse(value: &Value) -> Option<ReferenceOr<Schema>> {
         Value::Object(_) => serde_json::from_value(value.clone()).ok(),
         _ => None,
     }
+}
+
+/// Whether the 3.0 model does not show everything about a schema.
+pub fn has_any(schema: &Schema) -> bool {
+    types(schema).is_some() || keywords(schema).is_some()
 }
 
 /// Every schema inside these keywords.
@@ -47,27 +54,28 @@ pub fn subschemas(schema: &Schema) -> Vec<ReferenceOr<Schema>> {
 }
 
 /// What the items after `prefixItems` can be.
-#[derive(Clone, Copy, PartialEq)]
-enum Rest {
-    Anything,
-    Something,
-    Nothing,
-}
-
-fn rest(schema: &Schema) -> Rest {
+fn other_items(schema: &Schema, refs: &SpecRefs<'_>) -> Accepts {
     let items = match &schema.schema_kind {
         SchemaKind::Type(Type::Array(array)) => array.items.as_ref(),
         SchemaKind::Any(any) => any.items.as_ref(),
         _ => None,
     };
-    match items {
-        None => Rest::Anything,
-        Some(ReferenceOr::Reference { .. }) => Rest::Something,
-        Some(ReferenceOr::Item(items)) => match &items.schema_kind {
-            SchemaKind::Any(any) if *any == AnySchema::default() => Rest::Anything,
-            SchemaKind::Not { .. } => Rest::Nothing,
-            _ => Rest::Something,
-        },
+    items.map_or(Accepts::Anything, |items| {
+        Accepts::of(&items.clone().unbox(), refs)
+    })
+}
+
+/// What properties can be that match none of `patternProperties`.
+fn other_properties(schema: &Schema, refs: &SpecRefs<'_>) -> Accepts {
+    let others = match &schema.schema_kind {
+        SchemaKind::Type(Type::Object(object)) => object.additional_properties.as_ref(),
+        SchemaKind::Any(any) => any.additional_properties.as_ref(),
+        _ => None,
+    };
+    match others {
+        None | Some(AdditionalProperties::Any(true)) => Accepts::Anything,
+        Some(AdditionalProperties::Any(false)) => Accepts::Nothing,
+        Some(AdditionalProperties::Schema(schema)) => Accepts::of(schema, refs),
     }
 }
 
@@ -80,7 +88,14 @@ pub fn compare(
     push: &mut dyn FnMut(Change),
 ) {
     let empty = Map::new();
-    let rest = (rest(old), rest(new));
+    let items = (
+        other_items(old, ctx.old_refs),
+        other_items(new, ctx.new_refs),
+    );
+    let properties = (
+        other_properties(old, ctx.old_refs),
+        other_properties(new, ctx.new_refs),
+    );
     let (old, new) = (
         keywords(old).unwrap_or(&empty),
         keywords(new).unwrap_or(&empty),
@@ -96,7 +111,8 @@ pub fn compare(
             ctx,
             path,
             name,
-            rest,
+            items,
+            properties,
             request,
             push,
         };
@@ -110,7 +126,9 @@ struct Comparison<'a, 'c> {
     path: &'a str,
     name: &'a str,
     /// The rest of the items in the old and the new schema.
-    rest: (Rest, Rest),
+    items: (Accepts, Accepts),
+    /// The rest of the properties in the old and the new schema.
+    properties: (Accepts, Accepts),
     request: bool,
     push: &'a mut dyn FnMut(Change),
 }
@@ -127,8 +145,14 @@ impl Comparison<'_, '_> {
             }
             ("maxContains", _, _) => self.bound(old, new, Bound::Upper),
             ("dependentRequired", _, _) => {
-                let relaxed = requires_no_more(old, new);
-                self.changed(old, new, relaxed);
+                let effect = if requires_no_more(old, new) {
+                    Effect::Relaxed
+                } else if requires_no_more(new, old) {
+                    Effect::Tightened
+                } else {
+                    Effect::Unclear
+                };
+                self.changed(old, new, effect);
             }
             ("prefixItems", _, _) => {
                 let list = |value: Option<&Value>| {
@@ -141,34 +165,55 @@ impl Comparison<'_, '_> {
                 }
                 if old.len() != new.len() {
                     // The positions that only one side lists are described by the other's rest.
-                    let relaxed = if new.len() < old.len() {
-                        self.rest.1 == Rest::Anything
-                    } else {
-                        self.rest.0 == Rest::Nothing
+                    let shorter = new.len() < old.len();
+                    let effect = match if shorter { self.items.1 } else { self.items.0 } {
+                        Accepts::Something => Effect::Unclear,
+                        rest if shorter == (rest == Accepts::Anything) => Effect::Relaxed,
+                        _ => Effect::Tightened,
                     };
                     let (old, new) = (old.len().into(), new.len().into());
-                    self.changed(Some(&old), Some(&new), relaxed);
+                    self.changed(Some(&old), Some(&new), effect);
                 }
             }
-            (
-                "patternProperties" | "dependentSchemas",
-                Some(Value::Object(old)),
-                Some(Value::Object(new)),
-            ) => {
+            ("patternProperties" | "dependentSchemas", _, _) => {
+                let empty = Map::new();
+                let entries = |value: Option<&'_ Value>| {
+                    let entries = value.and_then(Value::as_object);
+                    entries.unwrap_or(&empty).clone()
+                };
+                let (old, new) = (entries(old), entries(new));
                 let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
                 for key in keys {
                     let place = format!("{}.{key}", self.name);
-                    match (old.get(key), new.get(key)) {
-                        (Some(old), Some(new)) => self.nested(&place, old, new),
-                        (old, new) => self.changed_at(&place, old, new, new.is_none()),
+                    let (old, new) = (old.get(key), new.get(key));
+                    if let (Some(old), Some(new)) = (old, new) {
+                        self.nested(&place, old, new);
+                        continue;
+                    }
+                    // Without the entry, the value is only limited by what applies to the others.
+                    let others = if self.name == "patternProperties" {
+                        self.properties
+                    } else {
+                        (Accepts::Anything, Accepts::Anything)
+                    };
+                    let accepts = |value: Option<&Value>, refs, others| {
+                        let schema = value.and_then(parse);
+                        schema.map_or(others, |schema| Accepts::of(&schema, refs))
+                    };
+                    let effect = Accepts::effect(
+                        accepts(old, self.ctx.old_refs, others.0),
+                        accepts(new, self.ctx.new_refs, others.1),
+                    );
+                    if let Some(effect) = effect {
+                        self.changed_at(&place, old, new, effect);
                     }
                 }
             }
             // The condition decides which values the branches apply to, so any change to it can
             // go either way.
-            ("if", _, _) => self.changed(old, new, new.is_none()),
+            ("if", _, _) => self.changed(old, new, presence(old, new)),
             (name, Some(old), Some(new)) => self.nested(name, old, new),
-            (_, old, new) => self.changed(old, new, new.is_none()),
+            (_, old, new) => self.changed(old, new, presence(old, new)),
         }
     }
 
@@ -179,7 +224,14 @@ impl Comparison<'_, '_> {
             self.ctx
                 .compare_nested(&path, &old, &new, self.request, self.push);
         } else if old != new {
-            self.changed_at(place, Some(old), Some(new), *new == Value::Bool(true));
+            let effect = if *new == Value::Bool(true) || *old == Value::Bool(false) {
+                Effect::Relaxed
+            } else if *new == Value::Bool(false) || *old == Value::Bool(true) {
+                Effect::Tightened
+            } else {
+                Effect::Unclear
+            };
+            self.changed_at(place, Some(old), Some(new), effect);
         }
     }
 
@@ -196,12 +248,18 @@ impl Comparison<'_, '_> {
         );
     }
 
-    fn changed(&mut self, old: Option<&Value>, new: Option<&Value>, relaxed: bool) {
-        self.changed_at(self.name, old, new, relaxed);
+    fn changed(&mut self, old: Option<&Value>, new: Option<&Value>, effect: Effect) {
+        self.changed_at(self.name, old, new, effect);
     }
 
-    fn changed_at(&mut self, place: &str, old: Option<&Value>, new: Option<&Value>, relaxed: bool) {
-        let severity: Severity = constraint_severity(self.request, relaxed);
+    fn changed_at(
+        &mut self,
+        place: &str,
+        old: Option<&Value>,
+        new: Option<&Value>,
+        effect: Effect,
+    ) {
+        let severity: Severity = constraint_severity(self.request, effect);
         push_constraint_change(
             self.path,
             place,
@@ -211,6 +269,10 @@ impl Comparison<'_, '_> {
             self.push,
         );
     }
+}
+
+fn presence(old: Option<&Value>, new: Option<&Value>) -> Effect {
+    Effect::of_presence(old.is_some(), new.is_some())
 }
 
 /// Whether `new` has no `dependentRequired` entry that `old` did not have.

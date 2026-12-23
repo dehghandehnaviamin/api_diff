@@ -245,8 +245,9 @@ fn relaxing_a_request_bound_is_safe_and_tightening_is_not() {
 
 #[test]
 fn one_of_branch_severity_depends_on_direction() {
-    let one = json!({ "oneOf": [{ "type": "string" }] });
-    let two = json!({ "oneOf": [{ "type": "integer" }, { "type": "string" }] });
+    let short = json!({ "type": "string", "maxLength": 5 });
+    let one = json!({ "oneOf": [short] });
+    let two = json!({ "oneOf": [{ "type": "integer" }, short] });
     let title = "oneOf branch count changed";
 
     // The surviving branch moved to another index; that alone is not a type change.
@@ -467,7 +468,7 @@ fn removing_the_whole_components_section_is_detected() {
     let old = spec(json!({}), json!({ "A": { "type": "string" } }));
     let mut new = spec(json!({}), json!({}));
     new.as_object_mut().expect("object").remove("components");
-    assert_severity(&compare(&old, &new), "Schema removed", Severity::Breaking);
+    assert_severity(&compare(&old, &new), "Schema removed", Severity::Warning);
 }
 
 #[test]

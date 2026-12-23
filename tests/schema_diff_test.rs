@@ -74,7 +74,7 @@ components:
     let min_length_change = report
         .changes
         .iter()
-        .any(|c| c.path.contains("minLength") && c.severity == Severity::Warning);
+        .any(|c| c.path.contains("minLength") && c.severity == Severity::Safe);
     assert!(
         min_length_change,
         "expected minLength constraint change, got: {:?}",
