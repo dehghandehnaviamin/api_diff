@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
-pub type Result<T> = std::result::Result<T, ApiDiffError>;
+pub type Result<T> = std::result::Result<T, SpecquakeError>;
 
 #[derive(Debug, Error)]
-pub enum ApiDiffError {
+pub enum SpecquakeError {
     #[error("failed to read file '{path}': {source}")]
     IoRead {
         path: PathBuf,
@@ -38,7 +38,7 @@ pub enum ApiDiffError {
     Other(String),
 }
 
-impl ApiDiffError {
+impl SpecquakeError {
     pub fn parse(path: impl Into<PathBuf>, message: impl Into<String>) -> Self {
         Self::Parse {
             path: path.into(),

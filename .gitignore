@@ -1,4 +1,5 @@
-/target
+target/
+/packaging/api_diff/Cargo.lock
 **/*.rs.bk
 *.swp
 .DS_Store

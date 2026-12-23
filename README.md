@@ -1,9 +1,11 @@
-# api_diff: OpenAPI diff and breaking change detection
+# specquake: OpenAPI diff and breaking change detection
 
-**api_diff** is an OpenAPI diff tool that finds breaking changes between two OpenAPI 3.0 or 3.1
+**specquake** is an OpenAPI diff tool that finds breaking changes between two OpenAPI 3.0 or 3.1
 specifications, on the command line, [on pull requests](#github-actions), and
 [on GitLab merge requests](#gitlab-cicd).
-*Know if your API change is safe — before it ships.*
+*Know how hard your API change will shake your clients — before it ships.*
+
+It was called **api_diff** before version 0.5.0. See [what changes for you](#coming-from-api_diff).
 
 [Features](#features) • [Quick Start](#quick-start) • [Reports](#reports) • [CI/CD](#cicd) • [Architecture](#architecture) • [Roadmap](#roadmap)
 
@@ -35,14 +37,14 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 | **Terminal UI**             | ratatui-powered interface with search, filters, diff viewer, vim keys                 |
 | **HTML dashboard**          | Dark/light themes, charts, side-by-side diffs, search & filters                       |
 | **CI/CD ready**             | GitHub Action, GitLab template, exit codes, git revisions, Azure DevOps example       |
-| **Configuration**           | `api_diff.toml` for ignore rules and severity overrides                               |
+| **Configuration**           | `specquake.toml` for ignore rules and severity overrides                              |
 
 
 
 
 ## Why I use it instead of other tools
 
-I ran api_diff and a widely used alternative on the same public specifications. These are my reasons:
+I ran specquake and a widely used alternative on the same public specifications. These are my reasons:
 
 - **It is fast enough to run on every change.** Two versions of the Stripe API take 0.4 seconds
   instead of 33, and all the large APIs I tried need between a quarter and half of the memory. See
@@ -50,10 +52,10 @@ I ran api_diff and a widely used alternative on the same public specifications. 
 - **I can read the whole report.** A change to a shared schema is reported once, not at every place
   that uses it. For Stripe that is 397 changes instead of more than 66,000.
 - **Moving to OpenAPI 3.1 does not raise false alarms.** Between the 3.0 and the 3.1 specification that
-  GitHub publishes for the same API, api_diff finds no breaking changes. The alternative reports more
+  GitHub publishes for the same API, specquake finds no breaking changes. The alternative reports more
   than 14,000.
 - **I can trust what it calls breaking.** Of 128 small changes with a known answer, it judged 127
-  correctly, and the alternative 117. I wrote these cases for this project and improved api_diff with
+  correctly, and the alternative 117. I wrote these cases for this project and improved specquake with
   some of them, so try it on your own specifications too.
 - **It tells me what to do next**: which version to release, and whether the pull request can be merged.
 
@@ -66,44 +68,44 @@ I ran api_diff and a widely used alternative on the same public specifications. 
 ### Install
 
 ```bash
-cargo install api_diff
+cargo install specquake
 ```
 
 This builds from source and needs Rust 1.88 or newer. There are also ways that do not build
 anything:
 
 ```bash
-cargo binstall api_diff
+cargo binstall specquake
 ```
 
 ```bash
-brew tap dehghandehnaviamin/api_diff https://github.com/dehghandehnaviamin/api_diff
-brew install dehghandehnaviamin/api_diff/api_diff
+brew tap dehghandehnaviamin/specquake https://github.com/dehghandehnaviamin/specquake
+brew install dehghandehnaviamin/specquake/specquake
 ```
 
 ```bash
-docker run --rm -v "$PWD:/work" ghcr.io/dehghandehnaviamin/api_diff old.yaml new.yaml
+docker run --rm -v "$PWD:/work" ghcr.io/dehghandehnaviamin/specquake old.yaml new.yaml
 ```
 
 Prebuilt binaries for Linux, macOS, and Windows are on the
-[releases page](https://github.com/dehghandehnaviamin/api_diff/releases).
+[releases page](https://github.com/dehghandehnaviamin/specquake/releases).
 
 
 
 ### Compare specs
 
 ```bash
-api_diff old.yaml new.yaml
-api_diff old.json new.json --fail-on-breaking
-api_diff old.yaml new.yaml --html report.html
-api_diff old.yaml new.yaml --terminal
+specquake old.yaml new.yaml
+specquake old.json new.json --fail-on-breaking
+specquake old.yaml new.yaml --html report.html
+specquake old.yaml new.yaml --terminal
 ```
 
 Either side can also be read from git as `REVISION:PATH`, without checking anything out:
 
 ```bash
-api_diff main:openapi.yaml openapi.yaml         # what did I change since main?
-api_diff v1.0.0:openapi.yaml v2.0.0:openapi.yaml
+specquake main:openapi.yaml openapi.yaml         # what did I change since main?
+specquake v1.0.0:openapi.yaml v2.0.0:openapi.yaml
 ```
 
 As in git, the path starts at the root of the repository; use `main:./openapi.yaml` for the
@@ -114,7 +116,7 @@ current directory.
 ### Example output
 
 ```
-  ◆ api_diff — Pet Store API → Pet Store API
+  ◆ specquake — Pet Store API → Pet Store API
 
   Compatibility: 10/100  │  Risk: Critical  │  Version: MAJOR
   Changes: 10 total (3 breaking, 3 warnings)
@@ -128,7 +130,7 @@ current directory.
 
 ## How severity is decided
 
-The same edit can be harmless in a response and breaking in a request. `api_diff` works out
+The same edit can be harmless in a response and breaking in a request. `specquake` works out
 where each shared schema is used, following nested `$ref`s, and reports the most severe result:
 
 | Change                          | In a request      | In a response     |
@@ -159,17 +161,17 @@ sends the request and the client the response, so there the columns are swapped.
 
 ```bash
 # Premium HTML dashboard (dark theme default)
-api_diff old.yaml new.yaml --html report.html
+specquake old.yaml new.yaml --html report.html
 
 # Machine-readable outputs
-api_diff old.yaml new.yaml --json report.json
-api_diff old.yaml new.yaml --markdown report.md
-api_diff old.yaml new.yaml --sarif report.sarif
-api_diff old.yaml new.yaml --code-quality report.json  # for GitLab
-api_diff old.yaml new.yaml --csv report.csv
+specquake old.yaml new.yaml --json report.json
+specquake old.yaml new.yaml --markdown report.md
+specquake old.yaml new.yaml --sarif report.sarif
+specquake old.yaml new.yaml --code-quality report.json  # for GitLab
+specquake old.yaml new.yaml --csv report.csv
 
 # Interactive terminal UI
-api_diff old.yaml new.yaml --terminal
+specquake old.yaml new.yaml --terminal
 ```
 
 
@@ -217,9 +219,9 @@ Keyboard-driven interface inspired by Lazygit and K9s:
 ### Fail on breaking changes
 
 ```bash
-api_diff baseline.yaml pr.yaml --fail-on breaking         # or --fail-on-breaking
-api_diff baseline.yaml pr.yaml --fail-on likely-breaking  # also fails on LIKELY BREAKING
-api_diff baseline.yaml pr.yaml --fail-on warning          # also fails on WARNING
+specquake baseline.yaml pr.yaml --fail-on breaking         # or --fail-on-breaking
+specquake baseline.yaml pr.yaml --fail-on likely-breaking  # also fails on LIKELY BREAKING
+specquake baseline.yaml pr.yaml --fail-on warning          # also fails on WARNING
 ```
 
 | Exit code | Meaning                                                                   |
@@ -245,14 +247,14 @@ permissions:
   contents: read
   pull-requests: write # for the comment
 concurrency: # so that an older run cannot overwrite the comment of a newer one
-  group: api-diff-${{ github.ref }}
+  group: specquake-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  api-diff:
+  specquake:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dehghandehnaviamin/api_diff@v0.4.0
+      - uses: dehghandehnaviamin/specquake@v0.5.0
         with:
           spec: openapi.yaml
 ```
@@ -262,10 +264,10 @@ jobs:
 | `spec`         | required                        | Path of the specification                                           |
 | `old`          | `spec` on the target branch     | What to compare with: a file, or `REVISION:PATH`                    |
 | `fail-on`      | `breaking`                      | `breaking`, `likely-breaking`, `warning`, or `none`                 |
-| `config`       | `api_diff.toml`, if it exists   | Path of the configuration file                                      |
+| `config`       | `specquake.toml`, if it exists  | Path of the configuration file                                      |
 | `comment`      | `true`                          | Keep one comment on the pull request up to date                     |
 | `sarif`        |                                 | Also write a SARIF report to this path                              |
-| `version`      | the version of the action       | Release to use, or `installed` for the `api_diff` on the `PATH`     |
+| `version`      | the version of the action       | Release to use, or `installed` for the `specquake` on the `PATH`    |
 | `github-token` | the token of the job            | Token for the comment                                               |
 
 Its outputs are `score`, `version-bump` and `breaking`. The full report is also on the summary page
@@ -275,19 +277,19 @@ To show changes on the lines of the specification, upload the SARIF report. This
 `security-events: write` permission:
 
 ```yaml
-      - uses: dehghandehnaviamin/api_diff@v0.4.0
+      - uses: dehghandehnaviamin/specquake@v0.5.0
         with:
           spec: openapi.yaml
-          sarif: api_diff.sarif
+          sarif: specquake.sarif
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
-          sarif_file: api_diff.sarif
-          category: api_diff
+          sarif_file: specquake.sarif
+          category: specquake
 ```
 
 SARIF results point at the line in the new specification, or at the closest parent when
-something was removed. Run `api_diff` from the root of the repository so that the file names
+something was removed. Run `specquake` from the root of the repository so that the file names
 match.
 
 
@@ -299,7 +301,7 @@ GitLab 17 or newer:
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/dehghandehnaviamin/api_diff/v0.4.0/gitlab/template.yml
+  - remote: https://raw.githubusercontent.com/dehghandehnaviamin/specquake/v0.5.0/gitlab/template.yml
     inputs:
       spec: openapi.yaml
 ```
@@ -309,7 +311,7 @@ include:
 | `spec`     | required                      | Path of the specification                                              |
 | `old`      | `spec` on the target branch   | What to compare with: a file, or `REVISION:PATH`                       |
 | `fail-on`  | `breaking`                    | `breaking`, `likely-breaking`, `warning`, or `none`                    |
-| `config`   | `api_diff.toml`, if it exists | Path of the configuration file                                         |
+| `config`   | `specquake.toml`, if it exists | Path of the configuration file                                         |
 | `job-name` | `api-compatibility`           | To check several specifications, include the template once for each     |
 | `stage`    | `test`                        | Stage of the job                                                       |
 | `image`    | the image of this version     | Image to use, such as a [copy on your own server](#self-hosted-gitlab) |
@@ -324,7 +326,7 @@ update, add an access token as a CI/CD variable:
 
 1. Create a project access token with the role *Reporter* and the scope `api`. On gitlab.com this
    needs a paid plan; without one, use a personal access token of an account made for this.
-2. Add it under *Settings > CI/CD > Variables* as `API_DIFF_TOKEN`. Make it masked, but not
+2. Add it under *Settings > CI/CD > Variables* as `SPECQUAKE_TOKEN`. Make it masked, but not
    protected, because jobs of unprotected branches do not get protected variables.
 
 Everyone who can push a branch can read such a variable in a job, so do not use the token of an
@@ -340,13 +342,13 @@ set up as long as the server can reach GitHub and the runners can reach `ghcr.io
 - Copy the image to a registry that the runners can reach, and pass its name as `image`:
 
   ```bash
-  docker pull --platform linux/amd64 ghcr.io/dehghandehnaviamin/api_diff:0.4.0
-  docker tag ghcr.io/dehghandehnaviamin/api_diff:0.4.0 registry.example.com/tools/api_diff:0.4.0
-  docker push registry.example.com/tools/api_diff:0.4.0
+  docker pull --platform linux/amd64 ghcr.io/dehghandehnaviamin/specquake:0.5.0
+  docker tag ghcr.io/dehghandehnaviamin/specquake:0.5.0 registry.example.com/tools/specquake:0.5.0
+  docker push registry.example.com/tools/specquake:0.5.0
   ```
 
-- Runners with the shell executor do not use images. Install `api_diff`, `git`, `curl`, and `jq` on
-  them, and [`gitlab/compare.sh`](gitlab/compare.sh) as `api_diff_gitlab`.
+- Runners with the shell executor do not use images. Install `specquake`, `git`, `curl`, and `jq` on
+  them, and [`gitlab/compare.sh`](gitlab/compare.sh) as `specquake_gitlab`.
 
 For GitLab versions before 17, copy the job from
 [`examples/ci/gitlab-ci.yml`](examples/ci/gitlab-ci.yml).
@@ -359,7 +361,7 @@ Examples for Azure DevOps and Jenkins are in [examples/ci/](examples/ci/).
 
 ## Configuration
 
-Create `api_diff.toml` in your project root:
+Create `specquake.toml` in your project root:
 
 ```toml
 [[ignore]]
@@ -389,10 +391,25 @@ A configuration file that cannot be read, or that has unknown settings, is an er
 
 
 
+## Coming from api_diff
+
+Only the name is different. Install `specquake` in place of `api_diff`, and in CI:
+
+- **GitHub**: use `dehghandehnaviamin/specquake@v0.5.0`. Workflows with the old name stop working,
+  because GitHub does not redirect actions.
+- **GitLab**: include the template from the new address, and rename the variable `API_DIFF_TOKEN` to
+  `SPECQUAKE_TOKEN`.
+- **Homebrew**: `brew uninstall api_diff` and `brew untap dehghandehnaviamin/api_diff`, then
+  [install it](#install) again.
+
+A configuration file named `api_diff.toml` still works.
+
+
+
 ## OpenAPI 3.1 support
 
 The two versions can be compared with each other. What is only written differently, such as
-`type: [string, "null"]` instead of `nullable: true`, is not a change, so api_diff shows what else
+`type: [string, "null"]` instead of `nullable: true`, is not a change, so specquake shows what else
 happened when you move a specification to 3.1.
 
 What only 3.1 has is compared too:
@@ -424,7 +441,7 @@ read from the same revision. There is no need to bundle anything.
 Median time and peak memory to compare two real versions of large APIs, next to a widely used
 open-source tool for the same job (December 2026, Apple M1 with 8 GB of memory):
 
-| Specification             | Size of both | api_diff       | Other tool      |
+| Specification             | Size of both | specquake      | Other tool      |
 | ------------------------- | ------------ | -------------- | --------------- |
 | Twilio, JSON              | 4 MB         | 0.09 s, 49 MB  | 0.23 s, 103 MB  |
 | Kubernetes core v1, JSON  | 4 MB         | 0.2 s, 50 MB   | 5.0 s, 183 MB   |
@@ -449,7 +466,7 @@ your machine. To compare with other tools, add `--with "other-tool {old} {new}"`
        │              ▼                          ▼                          ▼
        │     ┌────────────────┐        ┌─────────────────┐        ┌─────────────────┐
        └────▶│ Report Layer   │        │ Compatibility   │        │ Rules / Config  │
-             │ HTML·JSON·SARIF│        │ Score · Semver  │        │ api_diff.toml   │
+             │ HTML·JSON·SARIF│        │ Score · Semver  │        │ specquake.toml  │
              └────────────────┘        └─────────────────┘        └─────────────────┘
 ```
 
@@ -474,7 +491,7 @@ Clean architecture modules:
 Example specifications are in [examples/specs/](examples/specs/):
 
 ```bash
-api_diff examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml --html report.html
+specquake examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml --html report.html
 open report.html
 ```
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs compare.sh in a git repository against a stand-in for the API of a GitLab server.
 
-usage: test.py [COMMAND...]   (default: gitlab/compare.sh, with the api_diff on the PATH)
+usage: test.py [COMMAND...]   (default: gitlab/compare.sh, with the specquake on the PATH)
 """
 
 import json
@@ -96,10 +96,10 @@ def commit(files):
 
 
 def run(expected_status, **variables):
-    for report in pathlib.Path().glob("api-diff*"):
+    for report in pathlib.Path().glob("specquake*"):
         report.unlink()
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith(("CI_", "API_DIFF_"))}
-    env = {**inherited, "API_DIFF_SPEC": "api/spec.yaml", **variables}
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith(("CI_", "SPECQUAKE_"))}
+    env = {**inherited, "SPECQUAKE_SPEC": "api/spec.yaml", **variables}
     result = subprocess.run(COMMAND, env=env, capture_output=True, text=True)
     output = result.stdout + result.stderr
     assert result.returncode == expected_status, f"exit status {result.returncode}\n{output}"
@@ -108,7 +108,7 @@ def run(expected_status, **variables):
 
 
 def findings():
-    return json.loads(pathlib.Path("api-diff-code-quality.json").read_text())
+    return json.loads(pathlib.Path("specquake-code-quality.json").read_text())
 
 
 def main():
@@ -122,23 +122,23 @@ def main():
         "CI_MERGE_REQUEST_PROJECT_ID": "42",
         "CI_MERGE_REQUEST_DIFF_BASE_SHA": base,
     }
-    with_token = {**merge_request, "API_DIFF_TOKEN": TOKEN}
+    with_token = {**merge_request, "SPECQUAKE_TOKEN": TOKEN}
     notes, writes = GitLab.notes, GitLab.writes
 
     # Breaking changes fail the job, also when there is no comment.
     output = run(1, **merge_request)
     assert "[BREAKING] components.schemas.Pet.email: Property removed" in output, output
-    assert "API_DIFF_TOKEN is not set" in output, output
+    assert "SPECQUAKE_TOKEN is not set" in output, output
     assert any(f["severity"] == "critical" for f in findings())
-    assert pathlib.Path("api-diff.html").stat().st_size > 0
+    assert pathlib.Path("specquake.html").stat().st_size > 0
     assert not writes
-    run(0, **merge_request, API_DIFF_FAIL_ON="none")
+    run(0, **merge_request, SPECQUAKE_FAIL_ON="none")
 
     # Comments of others, even with the same marker, are left alone.
     run(1, **with_token)
     assert writes == ["POST"], writes
     marked = notes.pop()["body"]
-    assert marked.startswith("<!-- api_diff "), marked
+    assert marked.startswith("<!-- specquake "), marked
     assert "Property removed" in marked and "/-/jobs/1/artifacts/browse" in marked, marked
     notes += [{"id": n, "author": {"id": 1}, "body": marked} for n in range(1, 121)]
 
@@ -157,7 +157,7 @@ def main():
     # Without changes, there is no comment about another specification.
     commit({"other.yaml": OLD})
     head = git("rev-parse", "HEAD")
-    other = {**with_token, "CI_MERGE_REQUEST_DIFF_BASE_SHA": head, "API_DIFF_SPEC": "./other.yaml"}
+    other = {**with_token, "CI_MERGE_REQUEST_DIFF_BASE_SHA": head, "SPECQUAKE_SPEC": "./other.yaml"}
     run(0, **other)
     assert len(writes) == 3, writes
     # Its first change gets a comment of its own.
@@ -166,7 +166,7 @@ def main():
     assert writes[3:] == ["POST"], writes
 
     # A failing API does not change the result.
-    output = run(1, **{**other, "API_DIFF_TOKEN": "wrong"})
+    output = run(1, **{**other, "SPECQUAKE_TOKEN": "wrong"})
     assert "Could not comment" in output, output
     output = run(1, **{**other, "CI_API_V4_URL": "http://127.0.0.1:1/api/v4"})
     assert "Could not comment" in output, output
@@ -176,13 +176,13 @@ def main():
     info = "openapi: 3.0.3\ninfo: { title: T, version: '1' }\npaths:\n"
     long_base = commit({"long.yaml": info + many})
     pathlib.Path("long.yaml").write_text(info + "  /p0: {}\n")
-    run(1, **{**other, "CI_MERGE_REQUEST_DIFF_BASE_SHA": long_base, "API_DIFF_SPEC": "long.yaml"})
+    run(1, **{**other, "CI_MERGE_REQUEST_DIFF_BASE_SHA": long_base, "SPECQUAKE_SPEC": "long.yaml"})
     assert len(notes[-1]["body"].encode()) < 62000, len(notes[-1]["body"])
     assert "too long for a comment" in notes[-1]["body"]
 
     # A specification that is new has nothing to be compared with.
     writes.clear()
-    new = {**with_token, "CI_MERGE_REQUEST_DIFF_BASE_SHA": base, "API_DIFF_SPEC": "long.yaml"}
+    new = {**with_token, "CI_MERGE_REQUEST_DIFF_BASE_SHA": base, "SPECQUAKE_SPEC": "long.yaml"}
     assert "nothing to compare" in run(0, **new)
     assert findings() == []
 
@@ -196,12 +196,12 @@ def main():
     assert findings() == []
     # With something else to compare with, it is a real report, but what is merged does not fail.
     pathlib.Path("api/spec.yaml").write_text(NEW)
-    run(0, API_DIFF_OLD=f"{base}:api/spec.yaml")
+    run(0, SPECQUAKE_OLD=f"{base}:api/spec.yaml")
     assert findings()
-    run(1, **merge_request, API_DIFF_OLD=f"{base}:api/spec.yaml")
+    run(1, **merge_request, SPECQUAKE_OLD=f"{base}:api/spec.yaml")
 
     # Errors are not mistaken for breaking changes.
-    run(2, **merge_request, API_DIFF_CONFIG="missing.toml")
+    run(2, **merge_request, SPECQUAKE_CONFIG="missing.toml")
     pathlib.Path("api/spec.yaml").write_text("nonsense")
     run(2, **merge_request)
     output = run(2, **{**merge_request, "CI_MERGE_REQUEST_DIFF_BASE_SHA": "1" * 40})

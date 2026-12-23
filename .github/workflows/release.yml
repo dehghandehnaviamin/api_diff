@@ -34,11 +34,17 @@ jobs:
         run: |
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
           test "$GITHUB_REF_NAME" = "v$version"
+          # The image is named after the repository.
+          test "${GITHUB_REPOSITORY##*/}" = specquake
           grep -q "^## \[$version\]" CHANGELOG.md
           # GitLab jobs use the image that belongs to their template.
-          grep -q "default: ghcr.io/.*/api_diff:$version\$" gitlab/template.yml
+          grep -q "default: ghcr.io/.*/specquake:$version\$" gitlab/template.yml
       - run: cargo test --all --locked
       - run: cargo publish --dry-run --locked
+      - name: Check the crate with the old name
+        run: >-
+          cargo check --manifest-path packaging/api_diff/Cargo.toml
+          --config "patch.crates-io.specquake.path='$PWD'"
 
   build:
     name: Build ${{ matrix.name }}
@@ -68,24 +74,24 @@ jobs:
       - name: Check that the binary runs
         if: matrix.name != 'macos-x64' # The runner has another architecture.
         run: |
-          "target/${{ matrix.target }}/release/api_diff" \
+          "target/${{ matrix.target }}/release/specquake" \
             examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml
       - name: Package
         run: |
           mkdir dist
           cp README.md LICENSE CHANGELOG.md dist/
-          bin="target/${{ matrix.target }}/release/api_diff"
+          bin="target/${{ matrix.target }}/release/specquake"
           if [ "$RUNNER_OS" = Windows ]; then
             cp "$bin.exe" dist/
-            (cd dist && 7z a "../api_diff-${{ matrix.name }}.zip" .)
+            (cd dist && 7z a "../specquake-${{ matrix.name }}.zip" .)
           else
             cp "$bin" dist/
-            tar czf "api_diff-${{ matrix.name }}.tar.gz" -C dist .
+            tar czf "specquake-${{ matrix.name }}.tar.gz" -C dist .
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: api_diff-${{ matrix.name }}
-          path: api_diff-${{ matrix.name }}.*
+          name: specquake-${{ matrix.name }}
+          path: specquake-${{ matrix.name }}.*
           if-no-files-found: error
           # Lets a rerun of the whole workflow replace the earlier attempt's artifact.
           overwrite: true
@@ -107,14 +113,34 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           published() {
-            curl -sSf https://index.crates.io/ap/i_/api_diff | grep -qF "\"vers\":\"$version\""
+            curl -sSf https://index.crates.io/sp/ec/specquake | grep -qF "\"vers\":\"$version\""
           }
           if published; then
-            echo "api_diff $version is already published"
+            echo "specquake $version is already published"
           elif ! cargo publish --locked; then
             # The upload may have been accepted even though cargo reported a failure.
             sleep 60
             published
+          fi
+
+  # Only has to succeed once, and nothing waits for it.
+  old-name:
+    name: Publish the old name to crates.io
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if curl -sSf https://index.crates.io/ap/i_/api_diff | grep -qF '"vers":"0.5.0"'; then
+            echo "api_diff 0.5.0 is already published"
+          else
+            # Building it creates a lock file, which is not part of the repository.
+            cargo publish --allow-dirty --manifest-path packaging/api_diff/Cargo.toml
           fi
 
   github-release:
@@ -134,7 +160,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist && sha256sum api_diff-* > SHA256SUMS)
+          (cd dist && sha256sum specquake-* > SHA256SUMS)
           version="${GITHUB_REF_NAME#v}"
           awk -v heading="## [$version]" '
             index($0, "## [") == 1 { printing = index($0, heading) == 1; next }
@@ -163,7 +189,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: api_diff-linux-*
+          pattern: specquake-linux-*
           path: artifacts
           merge-multiple: true
       - name: Unpack binaries
@@ -171,19 +197,19 @@ jobs:
           for pair in amd64:x64 arm64:arm64; do
             dir="dist/${pair%%:*}"
             mkdir -p "$dir"
-            tar xzf "artifacts/api_diff-linux-${pair##*:}.tar.gz" -C "$dir" ./api_diff
+            tar xzf "artifacts/specquake-linux-${pair##*:}.tar.gz" -C "$dir" ./specquake
           done
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Build and test
         run: |
-          docker buildx build --platform linux/amd64 --load -t api_diff:test .
-          docker run --rm -v "$PWD:/work" api_diff:test \
+          docker buildx build --platform linux/amd64 --load -t specquake:test .
+          docker run --rm -v "$PWD:/work" specquake:test \
             HEAD:examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml
           cat > "$RUNNER_TEMP/gitlab-job.sh" <<'EOF'
-          mapfile -t names < <(compgen -e | grep -E '^(CI|API_DIFF)_')
+          mapfile -t names < <(compgen -e | grep -E '^(CI|SPECQUAKE)_')
           docker run --rm --network host --user "$(id -u):$(id -g)" -v /tmp:/tmp -w "$PWD" \
-            "${names[@]/#/--env=}" --entrypoint api_diff_gitlab api_diff:test
+            "${names[@]/#/--env=}" --entrypoint specquake_gitlab specquake:test
           EOF
           gitlab/test.py bash "$RUNNER_TEMP/gitlab-job.sh"
       - name: Log in
@@ -218,20 +244,20 @@ jobs:
           merge-multiple: true
       - name: Write the formula
         run: |
-          (cd dist && sha256sum api_diff-* > ../SHA256SUMS)
+          (cd dist && sha256sum specquake-* > ../SHA256SUMS)
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="${GITHUB_REF_NAME#v}"; fi
           mkdir -p Formula
-          packaging/homebrew.sh "$version" SHA256SUMS > Formula/api_diff.rb
-          ruby -c Formula/api_diff.rb
-          cat Formula/api_diff.rb
+          packaging/homebrew.sh "$version" SHA256SUMS > Formula/specquake.rb
+          ruby -c Formula/specquake.rb
+          cat Formula/specquake.rb
       - name: Commit it
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           packaging/is-latest.sh "$GITHUB_REF_NAME" || exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/api_diff.rb
+          git add Formula/specquake.rb
           git diff --cached --quiet && exit 0
           git commit -m ":package: Release: Homebrew formula for $GITHUB_REF_NAME"
           git push

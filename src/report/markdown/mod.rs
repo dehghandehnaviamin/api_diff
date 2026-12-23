@@ -2,7 +2,7 @@ use crate::diff::{ChangeCategory, DiffReport, Severity};
 
 pub fn render(report: &DiffReport) -> String {
     let mut out = String::new();
-    out.push_str("# API Diff Report\n\n");
+    out.push_str("# specquake: API compatibility report\n\n");
     out.push_str(&format!(
         "**Generated:** {}  \n**Old API:** {} v{} ({})  \n**New API:** {} v{} ({})\n\n",
         report.generated_at,

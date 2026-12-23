@@ -1,7 +1,7 @@
 # Finds breaking changes of an OpenAPI specification in merge requests. In .gitlab-ci.yml:
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/dehghandehnaviamin/api_diff/v0.4.0/gitlab/template.yml
+#     - remote: https://raw.githubusercontent.com/dehghandehnaviamin/specquake/v0.5.0/gitlab/template.yml
 #       inputs:
 #         spec: openapi.yaml
 spec:
@@ -18,7 +18,7 @@ spec:
       default: breaking
       options: [breaking, likely-breaking, warning, none]
     config:
-      description: Path of the configuration file (by default api_diff.toml, if there is one)
+      description: Path of the configuration file (by default specquake.toml, if there is one)
       default: ""
     job-name:
       description: Name of the job. Each specification needs a job of its own
@@ -28,7 +28,7 @@ spec:
       default: test
     image:
       description: Image to use, such as a copy in the registry of your own server
-      default: ghcr.io/dehghandehnaviamin/api_diff:0.4.0
+      default: ghcr.io/dehghandehnaviamin/specquake:0.5.0
 ---
 "$[[ inputs.job-name ]]":
   stage: "$[[ inputs.stage ]]"
@@ -37,22 +37,22 @@ spec:
     entrypoint: [""]
   variables:
     GIT_DEPTH: "0" # the target branch is read from git
-    API_DIFF_SPEC: "$[[ inputs.spec ]]"
-    API_DIFF_OLD: "$[[ inputs.old ]]"
-    API_DIFF_FAIL_ON: "$[[ inputs.fail-on ]]"
-    API_DIFF_CONFIG: "$[[ inputs.config ]]"
+    SPECQUAKE_SPEC: "$[[ inputs.spec ]]"
+    SPECQUAKE_OLD: "$[[ inputs.old ]]"
+    SPECQUAKE_FAIL_ON: "$[[ inputs.fail-on ]]"
+    SPECQUAKE_CONFIG: "$[[ inputs.config ]]"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     # Merge requests only show Code Quality findings if the target branch has a report as well.
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   interruptible: true
   script:
-    - api_diff_gitlab
+    - specquake_gitlab
   artifacts:
     when: always
     expose_as: API changes
     paths:
-      - api-diff.html
-      - api-diff.md
+      - specquake.html
+      - specquake.md
     reports:
-      codequality: api-diff-code-quality.json
+      codequality: specquake-code-quality.json

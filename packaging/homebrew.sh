@@ -4,7 +4,7 @@ set -euo pipefail
 
 version="$1"
 sums="$2"
-url="https://github.com/dehghandehnaviamin/api_diff/releases/download/v$version"
+url="https://github.com/dehghandehnaviamin/specquake/releases/download/v$version"
 
 # The url and sha256 lines for one release asset.
 asset() {
@@ -14,16 +14,16 @@ asset() {
   printf '      url "%s/%s"\n      sha256 "%s"' "$url" "$1" "$sha"
 }
 
-macos_arm="$(asset api_diff-macos-arm64.tar.gz)"
-macos_intel="$(asset api_diff-macos-x64.tar.gz)"
-linux_arm="$(asset api_diff-linux-arm64.tar.gz)"
-linux_intel="$(asset api_diff-linux-x64.tar.gz)"
+macos_arm="$(asset specquake-macos-arm64.tar.gz)"
+macos_intel="$(asset specquake-macos-x64.tar.gz)"
+linux_arm="$(asset specquake-linux-arm64.tar.gz)"
+linux_intel="$(asset specquake-linux-x64.tar.gz)"
 
 cat <<RUBY
 # Written by packaging/homebrew.sh on every release. Do not edit.
-class ApiDiff < Formula
+class Specquake < Formula
   desc "Detect breaking changes between two OpenAPI (3.0 or 3.1) specifications"
-  homepage "https://github.com/dehghandehnaviamin/api_diff"
+  homepage "https://github.com/dehghandehnaviamin/specquake"
   version "$version"
   license "MIT"
 
@@ -46,11 +46,11 @@ $linux_intel
   end
 
   def install
-    bin.install "api_diff"
+    bin.install "specquake"
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/api_diff --version")
+    assert_match version.to_s, shell_output("#{bin}/specquake --version")
   end
 end
 RUBY

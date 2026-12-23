@@ -7,7 +7,7 @@ pub mod sarif;
 pub mod terminal;
 
 use crate::diff::DiffReport;
-use crate::errors::{ApiDiffError, Result};
+use crate::errors::{Result, SpecquakeError};
 use crate::parser::ParsedSpec;
 use std::fs;
 use std::path::Path;
@@ -79,13 +79,13 @@ fn escape_csv(value: &str) -> String {
 fn write_file(path: &Path, content: String) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|source| ApiDiffError::IoWrite {
+            fs::create_dir_all(parent).map_err(|source| SpecquakeError::IoWrite {
                 path: parent.to_path_buf(),
                 source,
             })?;
         }
     }
-    fs::write(path, content).map_err(|source| ApiDiffError::IoWrite {
+    fs::write(path, content).map_err(|source| SpecquakeError::IoWrite {
         path: path.to_path_buf(),
         source,
     })

@@ -1,5 +1,5 @@
 use crate::diff::{Change, ChangeCategory, DiffReport, Severity};
-use crate::errors::{ApiDiffError, Result};
+use crate::errors::{Result, SpecquakeError};
 use crate::theme::terminal as theme;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::execute;
@@ -282,12 +282,12 @@ impl App {
 }
 
 pub fn run(report: DiffReport) -> Result<()> {
-    enable_raw_mode().map_err(|e| ApiDiffError::Terminal(e.to_string()))?;
+    enable_raw_mode().map_err(|e| SpecquakeError::Terminal(e.to_string()))?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen).map_err(|e| ApiDiffError::Terminal(e.to_string()))?;
+    execute!(stdout, EnterAlternateScreen).map_err(|e| SpecquakeError::Terminal(e.to_string()))?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal =
-        ratatui::Terminal::new(backend).map_err(|e| ApiDiffError::Terminal(e.to_string()))?;
+        ratatui::Terminal::new(backend).map_err(|e| SpecquakeError::Terminal(e.to_string()))?;
 
     let mut app = App::new(report);
     let mut should_quit = false;
@@ -295,13 +295,13 @@ pub fn run(report: DiffReport) -> Result<()> {
     while !should_quit {
         terminal
             .draw(|f| draw(f, &mut app))
-            .map_err(|e| ApiDiffError::Terminal(e.to_string()))?;
+            .map_err(|e| SpecquakeError::Terminal(e.to_string()))?;
 
         if event::poll(Duration::from_millis(50))
-            .map_err(|e| ApiDiffError::Terminal(e.to_string()))?
+            .map_err(|e| SpecquakeError::Terminal(e.to_string()))?
         {
             if let Event::Key(key) =
-                event::read().map_err(|e| ApiDiffError::Terminal(e.to_string()))?
+                event::read().map_err(|e| SpecquakeError::Terminal(e.to_string()))?
             {
                 should_quit = app.on_key(key);
             }
@@ -309,12 +309,12 @@ pub fn run(report: DiffReport) -> Result<()> {
         app.tick();
     }
 
-    disable_raw_mode().map_err(|e| ApiDiffError::Terminal(e.to_string()))?;
+    disable_raw_mode().map_err(|e| SpecquakeError::Terminal(e.to_string()))?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)
-        .map_err(|e| ApiDiffError::Terminal(e.to_string()))?;
+        .map_err(|e| SpecquakeError::Terminal(e.to_string()))?;
     terminal
         .show_cursor()
-        .map_err(|e| ApiDiffError::Terminal(e.to_string()))?;
+        .map_err(|e| SpecquakeError::Terminal(e.to_string()))?;
     Ok(())
 }
 
@@ -354,7 +354,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" api_diff ")
+                .title(" specquake ")
                 .title_style(theme::accent().add_modifier(Modifier::BOLD))
                 .border_style(Style::default().fg(ratatui::style::Color::DarkGray)),
         )

@@ -30,7 +30,7 @@ pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
                 "locations": [location(change, &locator)],
                 // Lines move when a file is edited, so results are matched by what changed.
                 "partialFingerprints": {
-                    "apiDiff/v1": json!([
+                    "specquake/v1": json!([
                         rule_id(change), change.path, change.old_value, change.new_value,
                     ]).to_string(),
                 },
@@ -63,9 +63,9 @@ pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
         "runs": [{
             "tool": {
                 "driver": {
-                    "name": "api_diff",
+                    "name": "specquake",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "informationUri": "https://github.com/dehghandehnaviamin/api_diff",
+                    "informationUri": "https://github.com/dehghandehnaviamin/specquake",
                     "rules": rules,
                 }
             },
@@ -74,7 +74,7 @@ pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
     });
 
     serde_json::to_string_pretty(&sarif)
-        .map_err(|e| crate::errors::ApiDiffError::Report(e.to_string()))
+        .map_err(|e| crate::errors::SpecquakeError::Report(e.to_string()))
 }
 
 fn level(severity: Severity) -> &'static str {

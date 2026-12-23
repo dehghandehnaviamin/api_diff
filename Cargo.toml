@@ -1,18 +1,18 @@
 [package]
-name = "api_diff"
-version = "0.4.0"
+name = "specquake"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.88"
 description = "OpenAPI diff tool that detects breaking changes between two OpenAPI 3.0 or 3.1 specifications, with HTML, SARIF, and terminal reports"
 license = "MIT"
-repository = "https://github.com/dehghandehnaviamin/api_diff"
+repository = "https://github.com/dehghandehnaviamin/specquake"
 keywords = ["openapi", "diff", "breaking-changes", "api-compatibility", "semver"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
 exclude = ["/assets"]
 
 [[bin]]
-name = "api_diff"
+name = "specquake"
 path = "src/main.rs"
 
 [dependencies]
@@ -41,36 +41,36 @@ tempfile = "3.14"
 name = "diff_bench"
 harness = false
 
-# Lets `cargo binstall api_diff` download the release binaries.
+# Lets `cargo binstall specquake` download the release binaries.
 [package.metadata.binstall]
 bin-dir = "{ bin }{ binary-ext }"
 
 [package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
-pkg-url = "{ repo }/releases/download/v{ version }/api_diff-linux-x64.tar.gz"
+pkg-url = "{ repo }/releases/download/v{ version }/specquake-linux-x64.tar.gz"
 pkg-fmt = "tgz"
 
 [package.metadata.binstall.overrides.x86_64-unknown-linux-musl]
-pkg-url = "{ repo }/releases/download/v{ version }/api_diff-linux-x64.tar.gz"
+pkg-url = "{ repo }/releases/download/v{ version }/specquake-linux-x64.tar.gz"
 pkg-fmt = "tgz"
 
 [package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
-pkg-url = "{ repo }/releases/download/v{ version }/api_diff-linux-arm64.tar.gz"
+pkg-url = "{ repo }/releases/download/v{ version }/specquake-linux-arm64.tar.gz"
 pkg-fmt = "tgz"
 
 [package.metadata.binstall.overrides.aarch64-unknown-linux-musl]
-pkg-url = "{ repo }/releases/download/v{ version }/api_diff-linux-arm64.tar.gz"
+pkg-url = "{ repo }/releases/download/v{ version }/specquake-linux-arm64.tar.gz"
 pkg-fmt = "tgz"
 
 [package.metadata.binstall.overrides.aarch64-apple-darwin]
-pkg-url = "{ repo }/releases/download/v{ version }/api_diff-macos-arm64.tar.gz"
+pkg-url = "{ repo }/releases/download/v{ version }/specquake-macos-arm64.tar.gz"
 pkg-fmt = "tgz"
 
 [package.metadata.binstall.overrides.x86_64-apple-darwin]
-pkg-url = "{ repo }/releases/download/v{ version }/api_diff-macos-x64.tar.gz"
+pkg-url = "{ repo }/releases/download/v{ version }/specquake-macos-x64.tar.gz"
 pkg-fmt = "tgz"
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
-pkg-url = "{ repo }/releases/download/v{ version }/api_diff-windows-x64.zip"
+pkg-url = "{ repo }/releases/download/v{ version }/specquake-windows-x64.zip"
 pkg-fmt = "zip"
 
 [profile.release]

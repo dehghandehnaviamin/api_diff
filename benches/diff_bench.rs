@@ -1,8 +1,8 @@
 #![allow(clippy::expect_used)]
 
-use api_diff::diff;
-use api_diff::parser::parse_file;
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use specquake::diff;
+use specquake::parser::parse_file;
 use std::path::PathBuf;
 
 fn bench_compare(c: &mut Criterion) {

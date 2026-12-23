@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used)]
 
-use api_diff::diff::{self, Severity};
-use api_diff::parser::parse_file;
+use specquake::diff::{self, Severity};
+use specquake::parser::parse_file;
 use std::io::Write;
 use tempfile::NamedTempFile;
 

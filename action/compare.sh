@@ -14,7 +14,7 @@ comment() {
     mine='.user.type == "Bot"'
   fi
   # One comment per specification, recognized by a marker that readers do not see.
-  marker="<!-- api_diff $(printf %s "$SPEC" | git hash-object --stdin) -->"
+  marker="<!-- specquake $(printf %s "$SPEC" | git hash-object --stdin) -->"
   comments="repos/$GITHUB_REPOSITORY/issues/$PULL_REQUEST/comments"
   existing="$(gh api --paginate "$comments" \
     --jq ".[] | select($mine and (.body | startswith(\"$marker\"))) | .id")" || return
@@ -64,9 +64,9 @@ if [ -n "$CONFIG" ]; then args+=(--config "$CONFIG"); fi
 if [ -n "$SARIF" ]; then args+=(--sarif "$SARIF"); fi
 
 status=0
-api_diff "${args[@]}" || status=$?
+specquake "${args[@]}" || status=$?
 if [ "$status" -gt 1 ]; then
-  echo "::error::api_diff could not compare the specifications."
+  echo "::error::specquake could not compare the specifications."
   exit "$status"
 fi
 

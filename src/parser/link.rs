@@ -4,7 +4,7 @@
 //! `$ref` can point at — other files, or places deep inside the document — is copied into
 //! `components` here, and the reference is pointed at the copy.
 
-use crate::errors::{ApiDiffError, Result};
+use crate::errors::{Result, SpecquakeError};
 use crate::parser::source::Source;
 use crate::parser::visit::{children, Kind};
 use crate::utils::decode_pointer_token;
@@ -143,7 +143,7 @@ impl Linker<'_> {
     ) -> Result<()> {
         self.inlined += 1;
         if self.inlined > MAX_INLINED || self.inlining.len() >= MAX_INLINED_DEPTH {
-            return Err(ApiDiffError::parse(
+            return Err(SpecquakeError::parse(
                 self.root.path(),
                 "too many nested path item references",
             ));

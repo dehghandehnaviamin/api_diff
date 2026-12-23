@@ -2,11 +2,11 @@
 //! was silently missed, or crashed the process.
 #![allow(clippy::expect_used)]
 
-use api_diff::compatibility::{finalize_report, score};
-use api_diff::config::Config;
-use api_diff::diff::{self, Change, ChangeKind, DiffReport, Severity, VersionBump};
-use api_diff::parser::{parse_content, ParsedSpec};
 use serde_json::{json, Value};
+use specquake::compatibility::{finalize_report, score};
+use specquake::config::Config;
+use specquake::diff::{self, Change, ChangeKind, DiffReport, Severity, VersionBump};
+use specquake::parser::{parse_content, ParsedSpec};
 use std::path::Path;
 
 fn parse(spec: &Value) -> ParsedSpec {

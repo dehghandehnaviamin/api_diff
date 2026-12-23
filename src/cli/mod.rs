@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "api_diff",
+    name = "specquake",
     version,
     about = "Detect breaking changes between two OpenAPI (3.0 or 3.1) specifications",
     long_about = "Compare two OpenAPI 3.0 or 3.1 specifications and detect breaking changes."
@@ -23,7 +23,7 @@ pub struct Cli {
     #[command(flatten)]
     pub behavior: BehaviorOptions,
 
-    /// Path to configuration file (default: api_diff.toml)
+    /// Path to configuration file (default: specquake.toml)
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
 }
