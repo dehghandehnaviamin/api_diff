@@ -85,6 +85,7 @@ fn simplify_part(kind: Kind, value: &mut Value) {
             }
         }
     }
+    simplify_type_branches(schema);
     // Some list null in the `enum` of a nullable schema and some do not.
     if schema.get("nullable") == Some(&Value::Bool(true)) {
         if let Some(Value::Array(values)) = schema.get_mut("enum") {
@@ -92,6 +93,63 @@ fn simplify_part(kind: Kind, value: &mut Value) {
                 values.retain(|value| !value.is_null());
             }
         }
+    }
+}
+
+/// `oneOf: [{type: string}, {type: integer}]` is how 3.0 writes a list of types.
+fn simplify_type_branches(schema: &mut Map<String, Value>) {
+    /// Says which types a value can have.
+    fn is_type(key: &str) -> bool {
+        key == "type" || key == TYPES
+    }
+    fn types(schema: &Map<String, Value>) -> Vec<String> {
+        let values = schema.iter().filter(|(key, _)| is_type(key));
+        let names = values.flat_map(|(_, value)| match value {
+            Value::Array(types) => types.as_slice(),
+            ty => std::slice::from_ref(ty),
+        });
+        names.filter_map(Value::as_str).map(String::from).collect()
+    }
+    /// The types of a branch that says nothing else.
+    fn only_types(branch: &Value) -> Option<Vec<String>> {
+        let branch = branch.as_object()?;
+        let only = branch.keys().all(|key| is_type(key) || is_annotation(key));
+        Some(types(branch)).filter(|types| only && !types.is_empty())
+    }
+
+    for keyword in ["oneOf", "anyOf"] {
+        let flags = ["nullable", "readOnly", "writeOnly", "deprecated"];
+        let is_alone = schema.keys().all(|key| {
+            key == keyword || is_type(key) || is_annotation(key) || flags.contains(&key.as_str())
+        });
+        let branches = schema.get(keyword).and_then(Value::as_array);
+        let types_of_all = branches.and_then(|b| b.iter().map(only_types).collect());
+        let Some::<Vec<_>>(all) = types_of_all.filter(|_| is_alone) else {
+            continue;
+        };
+        let mut all = all.concat();
+        let count = all.len();
+        all.sort();
+        all.dedup();
+        let has = |types: &[String], name: &str| types.iter().any(|ty| ty == name);
+        // What matches two branches of `oneOf` is not valid.
+        let numbers_overlap = has(&all, "integer") && has(&all, "number");
+        if all.is_empty() || (keyword == "oneOf" && (all.len() < count || numbers_overlap)) {
+            continue;
+        }
+        if numbers_overlap {
+            all.retain(|ty| ty != "integer");
+        }
+        // Types next to the branches may only repeat them.
+        let own = types(schema);
+        if !own.is_empty() && !all.iter().all(|ty| has(&own, ty)) {
+            continue;
+        }
+        schema.retain(|key, _| key != keyword && !is_type(key));
+        match &all[..] {
+            [only] => schema.insert("type".into(), only.as_str().into()),
+            _ => schema.insert(TYPES.into(), all.into()),
+        };
     }
 }
 
@@ -165,7 +223,7 @@ fn lower_schema(value: &mut Value) {
 }
 
 fn is_annotation(key: &str) -> bool {
-    ANNOTATIONS.contains(&key) || key.starts_with("x-")
+    ANNOTATIONS.contains(&key) || (key.starts_with("x-") && key != TYPES && key != KEYWORDS)
 }
 
 /// 3.0 ignores everything next to `$ref`, while 3.1 combines it like `allOf` does.

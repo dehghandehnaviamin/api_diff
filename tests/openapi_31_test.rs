@@ -153,7 +153,7 @@ fn type_lists_are_judged_by_direction() {
     let limited = json!({ "type": ["string", "integer"], "maxLength": 5 });
     assert_eq!(
         severities(&either, &limited, ".maxLength"),
-        (Severity::LikelyBreaking, Severity::Warning)
+        (Severity::LikelyBreaking, Severity::Safe)
     );
 }
 
@@ -186,7 +186,7 @@ fn keywords_that_3_0_does_not_have_are_compared() {
             json!([string]),
             json!([string, string]),
             ".prefixItems",
-            (LikelyBreaking, Warning),
+            (LikelyBreaking, Safe),
         ),
         (
             "patternProperties",
@@ -200,21 +200,21 @@ fn keywords_that_3_0_does_not_have_are_compared() {
             json!({ "a": string }),
             json!({}),
             ".dependentSchemas.a",
-            (Safe, Warning),
+            (Safe, LikelyBreaking),
         ),
         (
             "dependentRequired",
             json!({ "a": ["b"] }),
             json!({ "a": ["b", "c"] }),
             ".dependentRequired",
-            (LikelyBreaking, Warning),
+            (LikelyBreaking, Safe),
         ),
         (
             "dependentRequired",
             json!({ "a": ["b", "c"] }),
             json!({ "a": ["c"] }),
             ".dependentRequired",
-            (Safe, Warning),
+            (Safe, LikelyBreaking),
         ),
         (
             "contains",
@@ -228,21 +228,21 @@ fn keywords_that_3_0_does_not_have_are_compared() {
             json!(1),
             json!(2),
             ".minContains",
-            (LikelyBreaking, Warning),
+            (LikelyBreaking, Safe),
         ),
         (
             "maxContains",
             json!(1),
             json!(2),
             ".maxContains",
-            (Safe, Warning),
+            (Safe, LikelyBreaking),
         ),
         (
             "propertyNames",
             json!({ "maxLength": 5 }),
             json!({ "maxLength": 4 }),
             ".propertyNames.maxLength",
-            (LikelyBreaking, Warning),
+            (LikelyBreaking, Safe),
         ),
         (
             "if",
@@ -272,7 +272,14 @@ fn keywords_that_3_0_does_not_have_are_compared() {
         let mut without = new.clone();
         without.as_object_mut().expect("object").remove(keyword);
         let report = compare(&request(without), &request(new.clone()));
-        assert_eq!(report.changes.len(), 1, "{new}: {:#?}", report.changes);
+        // An empty keyword says nothing.
+        let expected = usize::from(new[keyword] != json!({}));
+        assert_eq!(
+            report.changes.len(),
+            expected,
+            "{new}: {:#?}",
+            report.changes
+        );
     }
 }
 
@@ -460,16 +467,10 @@ fn allowing_one_more_type_is_not_a_type_change() {
     let either =
         json!({ "anyOf": [{ "type": "integer" }, { "type": "string" }, { "type": "null" }] });
     let plain = json!({ "type": "string" });
-    use Severity::{Breaking, LikelyBreaking, Safe};
+    use Severity::{Breaking, Safe};
     assert_eq!(severities(&plain, &optional, ""), (Safe, Breaking));
-    assert_eq!(
-        severities(&optional, &either, ".anyOf"),
-        (Safe, LikelyBreaking)
-    );
-    assert_eq!(
-        severities(&either, &optional, ".anyOf"),
-        (Breaking, Severity::Warning)
-    );
+    assert_eq!(severities(&optional, &either, ""), (Safe, Breaking));
+    assert_eq!(severities(&either, &optional, ""), (Breaking, Safe));
 }
 
 #[test]
@@ -493,13 +494,17 @@ fn shorter_tuples_are_judged_by_the_other_items() {
     use Severity::{LikelyBreaking, Safe, Warning};
     let tuple = |count: usize, items: Value| json!({ "type": "array", "prefixItems": vec![json!({ "type": "string" }); count], "items": items });
     for (items, shorter, longer) in [
-        (json!(true), Safe, LikelyBreaking),
-        (json!(false), LikelyBreaking, Safe),
-        (json!({ "type": "integer" }), LikelyBreaking, LikelyBreaking),
+        (json!(true), (Safe, LikelyBreaking), (LikelyBreaking, Safe)),
+        (json!(false), (LikelyBreaking, Safe), (Safe, LikelyBreaking)),
+        (
+            json!({ "type": "integer" }),
+            (LikelyBreaking, Warning),
+            (LikelyBreaking, Warning),
+        ),
     ] {
         let (one, two) = (tuple(1, items.clone()), tuple(2, items));
-        assert_eq!(severities(&two, &one, ".prefixItems"), (shorter, Warning));
-        assert_eq!(severities(&one, &two, ".prefixItems"), (longer, Warning));
+        assert_eq!(severities(&two, &one, ".prefixItems"), shorter);
+        assert_eq!(severities(&one, &two, ".prefixItems"), longer);
     }
 }
 

@@ -39,6 +39,25 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 
 
 
+## Why I use it instead of other tools
+
+I ran api_diff and a widely used alternative on the same public specifications. These are my reasons:
+
+- **It is fast enough to run on every change.** Two versions of the Stripe API take 0.4 seconds
+  instead of 33, and all the large APIs I tried need between a quarter and half of the memory. See
+  [Performance](#performance).
+- **I can read the whole report.** A change to a shared schema is reported once, not at every place
+  that uses it. For Stripe that is 397 changes instead of more than 66,000.
+- **Moving to OpenAPI 3.1 does not raise false alarms.** Between the 3.0 and the 3.1 specification that
+  GitHub publishes for the same API, api_diff finds no breaking changes. The alternative reports more
+  than 14,000.
+- **I can trust what it calls breaking.** Of 128 small changes with a known answer, it judged 127
+  correctly, and the alternative 117. I wrote these cases for this project and improved api_diff with
+  some of them, so try it on your own specifications too.
+- **It tells me what to do next**: which version to release, and whether the pull request can be merged.
+
+
+
 ## Quick Start
 
 
@@ -119,8 +138,16 @@ where each shared schema is used, following nested `$ref`s, and reports the most
 | Value becomes nullable          | `SAFE`            | `BREAKING`        |
 | Enum value removed              | `BREAKING`        | `SAFE`            |
 | Enum value added                | `SAFE`            | `LIKELY BREAKING` |
+| `integer` becomes `number`      | `SAFE`            | `BREAKING`        |
+| Limit such as `maxLength` lowered | `LIKELY BREAKING` | `SAFE`          |
+| Limit such as `maxLength` raised | `SAFE`           | `LIKELY BREAKING` |
+| `additionalProperties: false` added | `BREAKING`    | `SAFE`            |
+| Media type removed              | `BREAKING`        | `BREAKING`        |
 
 \* `BREAKING` when the new schema sets `additionalProperties: false`.
+
+Renaming a component schema is a `WARNING`, as only the names in generated clients change. What the
+schema contains is compared wherever it is used.
 
 A schema that no operation uses is checked in both directions. In callbacks and webhooks, the server
 sends the request and the client the response, so there the columns are swapped.
@@ -223,7 +250,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dehghandehnaviamin/api_diff@v0.2.1
+      - uses: dehghandehnaviamin/api_diff@v0.3.0
         with:
           spec: openapi.yaml
 ```
@@ -246,7 +273,7 @@ To show changes on the lines of the specification, upload the SARIF report. This
 `security-events: write` permission:
 
 ```yaml
-      - uses: dehghandehnaviamin/api_diff@v0.2.1
+      - uses: dehghandehnaviamin/api_diff@v0.3.0
         with:
           spec: openapi.yaml
           sarif: api_diff.sarif
@@ -325,6 +352,25 @@ read from the same revision. There is no need to bundle anything.
 
 
 
+## Performance
+
+Median time and peak memory to compare two real versions of large APIs, next to a widely used
+open-source tool for the same job (December 2026, Apple M1 with 8 GB of memory):
+
+| Specification             | Size of both | api_diff       | Other tool      |
+| ------------------------- | ------------ | -------------- | --------------- |
+| Twilio, JSON              | 4 MB         | 0.09 s, 49 MB  | 0.23 s, 103 MB  |
+| Kubernetes core v1, JSON  | 4 MB         | 0.2 s, 50 MB   | 5.0 s, 183 MB   |
+| Stripe, JSON              | 16 MB        | 0.4 s, 194 MB  | 33 s, 791 MB    |
+| Stripe, YAML              | 13 MB        | 0.6 s, 205 MB  | 31 s, 787 MB    |
+| GitHub, OpenAPI 3.0       | 26 MB        | 0.9 s, 326 MB  | 2.5 s, 1026 MB  |
+| GitHub, OpenAPI 3.1       | 26 MB        | 1.0 s, 334 MB  | 2.7 s, 1014 MB  |
+
+[`benches/real_specs.py`](benches/real_specs.py) downloads the same versions and measures this on
+your machine. To compare with other tools, add `--with "other-tool {old} {new}"`.
+
+
+
 ## Architecture
 
 ```
@@ -387,6 +433,7 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
 cargo test
 cargo clippy -- -D warnings
 cargo bench
+python3 benches/real_specs.py   # large public specifications
 ```
 
 

@@ -1,7 +1,7 @@
 use crate::diff::{
     change::make_change,
     resolve::{Resolved, SpecRefs},
-    schema::{schema_type_label, unverifiable_reference, SchemaCompareCtx},
+    schema::{has_parts, schema_type_label, unverifiable_reference, SchemaCompareCtx},
     usage::{Direction, SchemaUsage},
     ApiMetadata, Change, ChangeCategory, ChangeKind, DiffReport, DiffStatistics, Severity,
 };
@@ -9,9 +9,9 @@ use crate::parser::ParsedSpec;
 use crate::utils::normalize_path;
 use indexmap::IndexMap;
 use openapiv3::{
-    Components, Header, OpenAPI, Operation, Parameter, ParameterSchemaOrContent, PathItem,
-    ReferenceOr, RequestBody, Response, Responses, Schema, SchemaKind, SecurityRequirement,
-    StringFormat, Type, VariantOrUnknownOrEmpty,
+    Components, Header, MediaType, OpenAPI, Operation, Parameter, ParameterSchemaOrContent,
+    PathItem, ReferenceOr, RequestBody, Response, Responses, Schema, SchemaKind,
+    SecurityRequirement, StringFormat, Type, VariantOrUnknownOrEmpty,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -936,6 +936,26 @@ fn compare_parameters(
             ));
         }
 
+        let old_style = parameter_style(old_p, ctx.old_refs);
+        let new_style = parameter_style(new_p, ctx.new_refs);
+        if let (Some(old_style), Some(new_style)) = (old_style, new_style) {
+            if old_style != new_style {
+                push(make_change(
+                    Severity::Breaking,
+                    ChangeCategory::Parameter,
+                    ChangeKind::Modified,
+                    &param_path,
+                    "Parameter serialization changed",
+                    "The style or explode of the parameter changed.",
+                    Some(old_style),
+                    Some(new_style),
+                    "Lists and objects are written differently, so the old form may be misread.",
+                    "Keep the style of existing parameters; add a new parameter instead.",
+                    vec!["parameter".into()],
+                ));
+            }
+        }
+
         compare_parameter_schema(
             &param_path,
             &old_p.parameter_data_ref().format,
@@ -975,6 +995,32 @@ fn parameter_map<'s>(
         }
     }
     (map, unresolved)
+}
+
+/// How a parameter is written, if its schema can have more than one value. A single value looks the
+/// same in every style, except in paths.
+fn parameter_style(parameter: &Parameter, refs: &SpecRefs<'_>) -> Option<String> {
+    let data = parameter.parameter_data_ref();
+    let schema = match &data.format {
+        ParameterSchemaOrContent::Schema(ReferenceOr::Item(schema)) => schema,
+        ParameterSchemaOrContent::Schema(ReferenceOr::Reference { reference }) => {
+            refs.resolve_schema(reference)?
+        }
+        ParameterSchemaOrContent::Content(_) => return None,
+    };
+    let is_single = !has_parts(schema, refs);
+    let style = match parameter {
+        Parameter::Query { style, .. } => format!("{style:?}"),
+        Parameter::Header { style, .. } => format!("{style:?}"),
+        Parameter::Path { style, .. } if is_single => return Some(format!("{style:?}")),
+        Parameter::Path { style, .. } => format!("{style:?}"),
+        Parameter::Cookie { style, .. } => format!("{style:?}"),
+    };
+    if is_single {
+        return None;
+    }
+    let explode = data.explode.unwrap_or(style == "Form");
+    Some(format!("{style}, explode: {explode}"))
 }
 
 fn split_param_key(key: &str) -> (&str, &str) {
@@ -1347,21 +1393,47 @@ fn compare_headers(
 
 fn compare_media_types(
     base: &str,
-    old: &IndexMap<String, openapiv3::MediaType>,
-    new: &IndexMap<String, openapiv3::MediaType>,
+    old: &IndexMap<String, MediaType>,
+    new: &IndexMap<String, MediaType>,
     request: bool,
     ctx: &SchemaCompareCtx<'_>,
     push: &mut dyn FnMut(Change),
 ) {
+    // Names are case-insensitive, but the values of parameters such as `profile` may not be.
+    fn by_name(content: &IndexMap<String, MediaType>) -> BTreeMap<String, (&str, &MediaType)> {
+        let entries = content.iter().map(|(name, media)| {
+            let (range, parameters) = name.split_at(name.find(';').unwrap_or(name.len()));
+            let key = format!("{}{parameters}", range.trim().to_ascii_lowercase());
+            (key, (name.as_str(), media))
+        });
+        entries.collect()
+    }
+    let (old, new) = (by_name(old), by_name(new));
     let old_types: BTreeSet<_> = old.keys().cloned().collect();
     let new_types: BTreeSet<_> = new.keys().cloned().collect();
 
+    // A range such as `image/*` still accepts what was listed before.
+    let range_for = |media: &str| {
+        let (kind, _) = media.split_once('/')?;
+        [format!("{kind}/*"), "*/*".into()]
+            .into_iter()
+            .find(|range| new.contains_key(range))
+    };
+    let mut pairs = Vec::new();
     for removed in old_types.difference(&new_types) {
+        let range = range_for(removed).filter(|_| request);
+        let accepted = range.is_some();
+        if let Some(range) = range {
+            // Without a schema, the range accepts any content.
+            if new[&range].1.schema.is_some() {
+                pairs.push((removed.clone(), range));
+            }
+        }
         push(make_change(
-            if request {
-                Severity::LikelyBreaking
+            if accepted {
+                Severity::Safe
             } else {
-                Severity::Warning
+                Severity::Breaking
             },
             if request {
                 ChangeCategory::RequestBody
@@ -1369,12 +1441,16 @@ fn compare_media_types(
                 ChangeCategory::Response
             },
             ChangeKind::Removed,
-            &format!("{base} mediaType {removed}"),
+            &format!("{base} mediaType {}", old[removed].0),
             "Media type removed",
             "A content media type was removed.",
-            Some(removed.clone()),
+            Some(old[removed].0.to_string()),
             None,
-            "Clients using this content type may fail.",
+            if accepted {
+                "The new media types include it."
+            } else {
+                "Clients using this content type will fail."
+            },
             "Support old media types during migration.",
             vec!["schema".into(), "removed".into()],
         ));
@@ -1385,20 +1461,23 @@ fn compare_media_types(
             Severity::Safe,
             ChangeCategory::Schema,
             ChangeKind::Added,
-            &format!("{base} mediaType {added}"),
+            &format!("{base} mediaType {}", new[added].0),
             "Media type added",
             "A new content media type was added.",
             None,
-            Some(added.clone()),
+            Some(new[added].0.to_string()),
             "Backward compatible.",
             "Document supported media types.",
             vec!["schema".into(), "added".into()],
         ));
     }
 
-    for media in old_types.intersection(&new_types) {
-        let old_schema = old[media].schema.as_ref();
-        let new_schema = new[media].schema.as_ref();
+    let common = old_types.intersection(&new_types);
+    pairs.extend(common.map(|media| (media.clone(), media.clone())));
+    for (old_name, new_name) in pairs {
+        let old_schema = old[&old_name].1.schema.as_ref();
+        let (name, media) = new[&new_name];
+        let new_schema = media.schema.as_ref();
         // 3.0 describes binary content with a schema, and 3.1 by leaving the schema out.
         let only = match (old_schema, new_schema) {
             (Some(old), None) => Some((old, ctx.old_refs)),
@@ -1409,7 +1488,7 @@ fn compare_media_types(
             continue;
         }
         ctx.compare_schema_refs(
-            &format!("{base}.{media}"),
+            &format!("{base}.{name}"),
             old_schema,
             new_schema,
             request,
@@ -1546,8 +1625,10 @@ fn compare_schemas(
     // with what it refers to now, so only their contents matter here.
     let removed = old_keys.difference(&new_keys);
     for removed in removed.filter(|name| !old.copied_schemas.contains_key(*name)) {
+        // Whatever used it is compared with what it uses now, so a changed payload is reported
+        // there. Only the name is gone.
         push(make_change(
-            Severity::Breaking,
+            Severity::Warning,
             ChangeCategory::Schema,
             ChangeKind::Removed,
             &format!("components.schemas.{removed}"),
@@ -1555,7 +1636,7 @@ fn compare_schemas(
             "A component schema was removed.",
             Some(removed.clone()),
             None,
-            "Clients referencing this schema may fail deserialization.",
+            "Generated clients that use the name of this schema have to change.",
             "Deprecate schemas before removal.",
             vec!["schema".into(), "removed".into()],
         ));

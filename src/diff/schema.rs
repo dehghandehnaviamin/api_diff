@@ -10,7 +10,7 @@ use openapiv3::{
     ReferenceOr, Schema, SchemaData, SchemaKind, StringType, Type, VariantOrUnknownOrEmpty,
 };
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// A schema position: written inline or referenced by name.
 #[derive(Clone, Copy)]
@@ -53,11 +53,42 @@ impl<'s> Node<'s> {
     }
 }
 
+/// Whether a schema decides on its own which values are valid.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Whole,
+    /// One of the branches of a composition. Whether null is valid follows from all of them, so
+    /// it is compared for the schema that combines them.
+    Branch,
+}
+
 /// Which side of a range a constraint limits.
 #[derive(Clone, Copy)]
 pub(crate) enum Bound {
     Lower,
     Upper,
+}
+
+/// What a changed constraint does to the values that are allowed.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Effect {
+    /// Fewer values than before.
+    Tightened,
+    /// More values than before.
+    Relaxed,
+    /// Other values, or it cannot be told.
+    Unclear,
+}
+
+impl Effect {
+    /// For a constraint whose values cannot be compared, only its presence tells anything.
+    pub(crate) fn of_presence(old: bool, new: bool) -> Self {
+        match (old, new) {
+            (false, true) => Self::Tightened,
+            (true, false) => Self::Relaxed,
+            _ => Self::Unclear,
+        }
+    }
 }
 
 pub struct SchemaCompareCtx<'a> {
@@ -153,6 +184,18 @@ impl<'a> SchemaCompareCtx<'a> {
         request: bool,
         push: &mut dyn FnMut(Change),
     ) {
+        self.compare_nodes_as(Role::Whole, path, old, new, request, push);
+    }
+
+    fn compare_nodes_as(
+        &self,
+        role: Role,
+        path: &str,
+        old: Option<Node<'_>>,
+        new: Option<Node<'_>>,
+        request: bool,
+        push: &mut dyn FnMut(Change),
+    ) {
         let (old, new) = match (old, new) {
             (None, None) => return,
             (Some(old), Some(new)) => (old, new),
@@ -187,7 +230,9 @@ impl<'a> SchemaCompareCtx<'a> {
         }
 
         match (old_schema, new_schema) {
-            (Some(old), Some(new)) => self.compare_schemas_deep(path, old, new, request, push),
+            (Some(old), Some(new)) => {
+                self.compare_schemas_deep(role, path, old, new, request, push);
+            }
             _ => push(unverifiable_reference(
                 ChangeCategory::Schema,
                 path,
@@ -218,6 +263,48 @@ impl<'a> SchemaCompareCtx<'a> {
         })
     }
 
+    fn compare_null(
+        &self,
+        path: &str,
+        old: &Schema,
+        new: &Schema,
+        request: bool,
+        push: &mut dyn FnMut(Change),
+    ) {
+        let old_nullable = allows_null(old, self.old_refs, &mut HashMap::new());
+        let nullable = allows_null(new, self.new_refs, &mut HashMap::new());
+        // With the same branches, it changed in a component, which is compared on its own.
+        let same_branches = composition(&old.schema_kind).is_some()
+            && composition(&old.schema_kind) == composition(&new.schema_kind);
+        if old_nullable == nullable
+            || (same_branches && old.schema_data.nullable == new.schema_data.nullable)
+        {
+            return;
+        }
+        let breaking = request != nullable;
+        push(make_change(
+            if breaking {
+                Severity::Breaking
+            } else {
+                Severity::Safe
+            },
+            ChangeCategory::Schema,
+            ChangeKind::Modified,
+            path,
+            "Nullable flag changed",
+            "Schema nullable property changed.",
+            Some(old_nullable.to_string()),
+            Some(nullable.to_string()),
+            match (breaking, request) {
+                (true, true) => "Null values previously accepted may now be rejected.",
+                (true, false) => "Clients may receive null where a value was guaranteed.",
+                (false, _) => "Existing clients are unaffected.",
+            },
+            "Avoid rejecting null in requests or introducing it in responses.",
+            vec!["schema".into()],
+        ));
+    }
+
     /// Compares schemas of which at least one only combines others. A schema that does not is the
     /// same as a single branch, and with a single branch all keywords mean the same.
     ///
@@ -230,16 +317,38 @@ impl<'a> SchemaCompareCtx<'a> {
         request: bool,
         push: &mut dyn FnMut(Change),
     ) -> bool {
+        let branches = |schema: &Schema| composition(&schema.schema_kind).map(|(_, b)| b.len());
+        let (old, new) = match (branches(old), branches(new)) {
+            (Some(1), Some(2..)) => (unwrap_composition(old, self.old_refs), new),
+            (Some(2..), Some(1)) => (old, unwrap_composition(new, self.new_refs)),
+            _ => (old, new),
+        };
         let (keyword, old_items, new_items) =
             match (composition(&old.schema_kind), composition(&new.schema_kind)) {
                 (Some((old_keyword, old)), Some((new_keyword, new))) => {
-                    let keyword = if old.len() == 1 {
-                        new_keyword
-                    } else {
+                    let keyword = if new.len() == 1 {
                         old_keyword
+                    } else {
+                        new_keyword
                     };
                     if old_keyword != new_keyword && old.len() != 1 && new.len() != 1 {
-                        return false;
+                        if [old_keyword, new_keyword].contains(&"allOf") {
+                            return false;
+                        }
+                        // They only differ for values that match several branches.
+                        push(make_change(
+                            Severity::Warning,
+                            ChangeCategory::Schema,
+                            ChangeKind::Modified,
+                            path,
+                            "Composition keyword changed",
+                            "The schema combines its branches with another keyword.",
+                            Some(old_keyword.into()),
+                            Some(new_keyword.into()),
+                            "Values that match more than one branch are treated differently.",
+                            "Make sure that no value matches several branches of oneOf.",
+                            vec!["schema".into()],
+                        ));
                     }
                     (keyword, old.to_vec(), new.to_vec())
                 }
@@ -268,7 +377,8 @@ impl<'a> SchemaCompareCtx<'a> {
         match (&old_items[..], &new_items[..]) {
             // The keyword is only on one side, so it does not belong in the path.
             ([old], [new]) => {
-                self.compare_nodes(path, Some(old.into()), Some(new.into()), request, push);
+                let (old, new) = (Some(old.into()), Some(new.into()));
+                self.compare_nodes_as(Role::Branch, path, old, new, request, push);
             }
             (old, new) => compare_composition(self, path, keyword, old, new, request, push),
         }
@@ -278,32 +388,32 @@ impl<'a> SchemaCompareCtx<'a> {
 
     fn compare_schemas_deep(
         &self,
+        role: Role,
         path: &str,
         old: &Schema,
         new: &Schema,
         request: bool,
         push: &mut dyn FnMut(Change),
     ) {
-        compare_schema_metadata(path, old, new, request, push);
-        keywords::compare(self, path, old, new, request, push);
-
-        if keywords::types(old).is_some() || keywords::types(new).is_some() {
-            if compare_type_sets(path, old, new, request, push) {
-                let untyped = |schema: &Schema| AnySchema {
-                    typ: None,
-                    ..as_any_schema(&schema.schema_kind)
-                };
-                compare_any_schema(self, path, &untyped(old), &untyped(new), request, push);
-            }
+        // The components that both refer to are compared on their own.
+        if old == new {
             return;
         }
+        if role == Role::Whole {
+            self.compare_null(path, old, new, request, push);
+        }
+        compare_schema_metadata(path, old, new, push);
+        keywords::compare(self, path, old, new, request, push);
 
-        if self.compare_compositions(path, old, new, request, push) {
+        let several = keywords::types(old).is_some() || keywords::types(new).is_some();
+        if !several && self.compare_compositions(path, old, new, request, push) {
             return;
         }
 
         match (&old.schema_kind, &new.schema_kind) {
-            (SchemaKind::Type(old_ty), SchemaKind::Type(new_ty)) => {
+            (SchemaKind::Type(old_ty), SchemaKind::Type(new_ty))
+                if type_name(old_ty) == type_name(new_ty) =>
+            {
                 compare_types(self, path, old_ty, new_ty, request, push);
             }
             (SchemaKind::Not { not: old_not }, SchemaKind::Not { not: new_not }) => {
@@ -315,10 +425,7 @@ impl<'a> SchemaCompareCtx<'a> {
                     push,
                 );
             }
-            (SchemaKind::Any(old_any), SchemaKind::Any(new_any)) => {
-                compare_any_schema(self, path, old_any, new_any, request, push);
-            }
-            (old_kind, new_kind) if schema_kind_label(old_kind) != schema_kind_label(new_kind) => {
+            (old_kind, new_kind) if !several && !is_comparable(old_kind, new_kind) => {
                 push(make_change(
                     Severity::Breaking,
                     ChangeCategory::Schema,
@@ -333,19 +440,40 @@ impl<'a> SchemaCompareCtx<'a> {
                     vec!["schema".into()],
                 ));
             }
-            // Same declared type, but one side also uses keywords from outside that type
-            // (an object that gained `allOf`, for example).
             (old_kind, new_kind) => {
-                compare_any_schema(
-                    self,
-                    path,
-                    &as_any_schema(old_kind),
-                    &as_any_schema(new_kind),
-                    request,
-                    push,
-                );
+                if self.compare_type_sets(path, old, new, request, push) {
+                    let mut old_any = as_any_schema(old_kind);
+                    let mut new_any = as_any_schema(new_kind);
+                    // The formats of integers and numbers are not the same.
+                    if let (Some("integer"), Some("number")) | (Some("number"), Some("integer")) =
+                        (old_any.typ.as_deref(), new_any.typ.as_deref())
+                    {
+                        old_any.format = None;
+                        new_any.format = None;
+                    }
+                    compare_any_schema(self, path, &old_any, &new_any, request, push);
+                }
             }
         }
+    }
+
+    /// Compares the types of schemas. Returns whether they have a type in common, so that
+    /// comparing the rest makes sense.
+    fn compare_type_sets(
+        &self,
+        path: &str,
+        old: &Schema,
+        new: &Schema,
+        request: bool,
+        push: &mut dyn FnMut(Change),
+    ) -> bool {
+        if own_types(old) == own_types(new) {
+            return true;
+        }
+        // A type next to a composition often only repeats what the branches demand.
+        let old = allowed_types(old, self.old_refs, &mut HashMap::new());
+        let new = allowed_types(new, self.new_refs, &mut HashMap::new());
+        compare_allowed_types(path, &old, &new, request, push)
     }
 }
 
@@ -371,38 +499,129 @@ pub(crate) fn unverifiable_reference(
     )
 }
 
-fn compare_schema_metadata(
-    path: &str,
-    old: &Schema,
-    new: &Schema,
-    request: bool,
-    push: &mut dyn FnMut(Change),
-) {
-    if old.schema_data.nullable != new.schema_data.nullable {
-        let breaking = request != new.schema_data.nullable;
-        push(make_change(
-            if breaking {
-                Severity::Breaking
-            } else {
-                Severity::Safe
+/// Whether the keywords of two different kinds of schemas can be compared one by one. Moving
+/// keywords to the branches of a composition can leave them the same as a whole.
+fn is_comparable(old: &SchemaKind, new: &SchemaKind) -> bool {
+    let is_plain = |kind: &SchemaKind| match kind {
+        SchemaKind::Type(_) => true,
+        SchemaKind::Any(any) => {
+            any.one_of.is_empty() && any.all_of.is_empty() && any.any_of.is_empty()
+        }
+        _ => false,
+    };
+    let negates = |kind: &SchemaKind| matches!(kind, SchemaKind::Not { .. });
+    let combines = |kind: &SchemaKind| composition(kind).is_some();
+    let moved = (is_plain(old) || combines(old))
+        && (is_plain(new) || combines(new))
+        && (combines(old) || combines(new));
+    !moved && !negates(old) && !negates(new)
+}
+
+/// Whether null is valid, by the schema itself or by the branches that it combines.
+fn allows_null<'s>(
+    schema: &'s Schema,
+    refs: &SpecRefs<'s>,
+    known: &mut HashMap<&'s str, bool>,
+) -> bool {
+    if schema.schema_data.nullable {
+        return true;
+    }
+    if own_types(schema).is_some() {
+        return false;
+    }
+    let mut count = |branches: &'s [ReferenceOr<Schema>]| {
+        let allowing = branches.iter().filter(|branch| {
+            follow((*branch).into(), refs, known, |schema, known| {
+                allows_null(schema, refs, known)
+            })
+        });
+        allowing.count()
+    };
+    // Each keyword has to be satisfied, and `oneOf` by a single branch.
+    let (one_of, any_of, all_of) = combined(&schema.schema_kind);
+    !(one_of.is_empty() && any_of.is_empty() && all_of.is_empty())
+        && (one_of.is_empty() || count(one_of) == 1)
+        && (any_of.is_empty() || count(any_of) > 0)
+        && count(all_of) == all_of.len()
+}
+
+type Branches<'s> = &'s [ReferenceOr<Schema>];
+
+/// The branches of `oneOf`, `anyOf` and `allOf`.
+fn combined(kind: &SchemaKind) -> (Branches<'_>, Branches<'_>, Branches<'_>) {
+    match kind {
+        SchemaKind::OneOf { one_of } => (one_of, &[], &[]),
+        SchemaKind::AnyOf { any_of } => (&[], any_of, &[]),
+        SchemaKind::AllOf { all_of } => (&[], &[], all_of),
+        SchemaKind::Any(any) => (&any.one_of, &any.any_of, &any.all_of),
+        _ => (&[], &[], &[]),
+    }
+}
+
+/// What a position that can have a schema accepts.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Accepts {
+    Anything,
+    Something,
+    Nothing,
+}
+
+impl Accepts {
+    pub(crate) fn of(schema: &ReferenceOr<Schema>, refs: &SpecRefs<'_>) -> Self {
+        match Node::from(schema).resolve(refs) {
+            Some(schema) if keywords::has_any(schema) => Self::Something,
+            Some(schema) => match &schema.schema_kind {
+                SchemaKind::Any(any) if *any == AnySchema::default() => Self::Anything,
+                SchemaKind::Not { not } if Self::of(not, refs) == Self::Anything => Self::Nothing,
+                _ => Self::Something,
             },
-            ChangeCategory::Schema,
-            ChangeKind::Modified,
-            path,
-            "Nullable flag changed",
-            "Schema nullable property changed.",
-            Some(old.schema_data.nullable.to_string()),
-            Some(new.schema_data.nullable.to_string()),
-            match (breaking, request) {
-                (true, true) => "Null values previously accepted may now be rejected.",
-                (true, false) => "Clients may receive null where a value was guaranteed.",
-                (false, _) => "Existing clients are unaffected.",
-            },
-            "Avoid rejecting null in requests or introducing it in responses.",
-            vec!["schema".into()],
-        ));
+            None => Self::Something,
+        }
     }
 
+    /// What it means for the values at the position. `None` if they stay the same.
+    pub(crate) fn effect(old: Self, new: Self) -> Option<Effect> {
+        match (old, new) {
+            (Self::Something, Self::Something) => Some(Effect::Unclear),
+            _ if old == new => None,
+            (Self::Nothing, _) | (_, Self::Anything) => Some(Effect::Relaxed),
+            _ => Some(Effect::Tightened),
+        }
+    }
+}
+
+/// Whether values can be lists or objects.
+pub(crate) fn has_parts(schema: &Schema, refs: &SpecRefs<'_>) -> bool {
+    fn describes_parts<'s>(
+        schema: &'s Schema,
+        refs: &SpecRefs<'s>,
+        known: &mut HashMap<&'s str, bool>,
+    ) -> bool {
+        if let Some(types) = own_types(schema) {
+            return types.contains("array") || types.contains("object");
+        }
+        if let SchemaKind::Any(any) = &schema.schema_kind {
+            if !any.properties.is_empty()
+                || any.additional_properties.is_some()
+                || any.items.is_some()
+            {
+                return true;
+            }
+        }
+        let (one_of, any_of, all_of) = combined(&schema.schema_kind);
+        one_of.iter().chain(any_of).chain(all_of).any(|branch| {
+            follow(branch.into(), refs, known, |schema, known| {
+                describes_parts(schema, refs, known)
+            })
+        })
+    }
+    match allowed_types(schema, refs, &mut HashMap::new()) {
+        Some(types) => types.contains("array") || types.contains("object"),
+        None => describes_parts(schema, refs, &mut HashMap::new()),
+    }
+}
+
+fn compare_schema_metadata(path: &str, old: &Schema, new: &Schema, push: &mut dyn FnMut(Change)) {
     if old.schema_data.read_only != new.schema_data.read_only {
         push(make_change(
             Severity::Warning,
@@ -452,27 +671,86 @@ fn compare_schema_metadata(
     }
 }
 
-/// Compares schemas of which at least one allows several types. Returns whether they have a
-/// type in common, so that comparing the rest makes sense.
-fn compare_type_sets(
+/// The types that a schema allows. `None` does not restrict the type.
+type Types<'s> = Option<BTreeSet<&'s str>>;
+
+/// The types that the schema itself lists.
+fn own_types(schema: &Schema) -> Types<'_> {
+    keywords::types(schema).or_else(|| {
+        let name = match &schema.schema_kind {
+            SchemaKind::Type(ty) => type_name(ty),
+            SchemaKind::Any(any) => any.typ.as_deref()?,
+            _ => return None,
+        };
+        Some(BTreeSet::from([name]))
+    })
+}
+
+/// The types that both the schema and the branches that it combines allow.
+fn allowed_types<'s>(
+    schema: &'s Schema,
+    refs: &SpecRefs<'s>,
+    known: &mut HashMap<&'s str, Types<'s>>,
+) -> Types<'s> {
+    let (one_of, any_of, all_of) = combined(&schema.schema_kind);
+    let mut of_branch = |branch: &'s ReferenceOr<Schema>| {
+        follow(branch.into(), refs, known, |schema, known| {
+            allowed_types(schema, refs, known)
+        })
+    };
+    let mut limits: Vec<BTreeSet<&str>> = own_types(schema).into_iter().collect();
+    for branches in [one_of, any_of] {
+        let types: Option<Vec<_>> = branches.iter().map(&mut of_branch).collect();
+        limits.extend(
+            types
+                .filter(|types| !types.is_empty())
+                .map(|types| types.into_iter().flatten().collect()),
+        );
+    }
+    limits.extend(all_of.iter().filter_map(of_branch));
+    limits.into_iter().reduce(|types, limit| {
+        let within = |ty: &&str, types: &BTreeSet<&str>| {
+            types.contains(ty) || (*ty == "integer" && types.contains("number"))
+        };
+        let both = types.iter().filter(|ty| within(ty, &limit));
+        both.chain(limit.iter().filter(|ty| within(ty, &types)))
+            .copied()
+            .collect()
+    })
+}
+
+/// The result of `visit` for the schema at `node`. Those of components are kept in `known`, as many
+/// branches can lead to the same one. The default stands in for one that contains itself.
+fn follow<'s, T: Clone + Default>(
+    node: Node<'s>,
+    refs: &SpecRefs<'s>,
+    known: &mut HashMap<&'s str, T>,
+    visit: impl FnOnce(&'s Schema, &mut HashMap<&'s str, T>) -> T,
+) -> T {
+    let Some(schema) = node.resolve(refs) else {
+        return T::default();
+    };
+    let Node::Ref(reference) = node else {
+        return visit(schema, known);
+    };
+    if let Some(result) = known.get(reference) {
+        return result.clone();
+    }
+    known.insert(reference, T::default());
+    let result = visit(schema, known);
+    known.insert(reference, result.clone());
+    result
+}
+
+/// Returns whether a value can be valid for both.
+fn compare_allowed_types(
     path: &str,
-    old: &Schema,
-    new: &Schema,
+    old: &Types<'_>,
+    new: &Types<'_>,
     request: bool,
     push: &mut dyn FnMut(Change),
 ) -> bool {
-    /// `None` is a schema that does not restrict the type.
-    fn types(schema: &Schema) -> Option<BTreeSet<&str>> {
-        keywords::types(schema).or_else(|| {
-            let name = match &schema.schema_kind {
-                SchemaKind::Type(ty) => type_name(ty),
-                SchemaKind::Any(any) => any.typ.as_deref()?,
-                _ => return None,
-            };
-            Some(BTreeSet::from([name]))
-        })
-    }
-    let includes = |outer: &Option<BTreeSet<&str>>, inner: &Option<BTreeSet<&str>>| {
+    let includes = |outer: &Types<'_>, inner: &Types<'_>| {
         let Some(outer) = outer else { return true };
         inner.as_ref().is_some_and(|inner| {
             inner
@@ -480,14 +758,19 @@ fn compare_type_sets(
                 .all(|ty| outer.contains(ty) || (*ty == "integer" && outer.contains("number")))
         })
     };
-    let (old_types, new_types) = (types(old), types(new));
-    if old_types == new_types {
+    if old == new {
         return true;
     }
+    let label = |types: &Types<'_>| {
+        let types = types.as_ref();
+        types.map_or("any".into(), |types| {
+            Vec::from_iter(types.iter().copied()).join(" | ")
+        })
+    };
     let breaking = if request {
-        !includes(&new_types, &old_types)
+        !includes(new, old)
     } else {
-        !includes(&old_types, &new_types)
+        !includes(old, new)
     };
     push(make_change(
         if breaking {
@@ -500,8 +783,8 @@ fn compare_type_sets(
         path,
         "Schema type changed",
         "The types that a value can have changed.",
-        Some(schema_type_label(old)),
-        Some(schema_type_label(new)),
+        Some(label(old)),
+        Some(label(new)),
         match (breaking, request) {
             (true, true) => "Clients sending a type that is no longer allowed will be rejected.",
             (true, false) => "Clients may receive a type they do not expect.",
@@ -510,12 +793,15 @@ fn compare_type_sets(
         "Keep accepting old types in requests, and do not add types to responses.",
         vec!["schema".into()],
     ));
-    match (&old_types, &new_types) {
-        (Some(old), Some(new)) => !old.is_disjoint(new),
+    match (old, new) {
+        (Some(types), Some(others)) => {
+            !types.is_disjoint(others) || includes(old, new) || includes(new, old)
+        }
         _ => true,
     }
 }
 
+/// Compares schemas of the same type.
 fn compare_types(
     ctx: &SchemaCompareCtx<'_>,
     path: &str,
@@ -524,23 +810,6 @@ fn compare_types(
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
-    if type_name(old) != type_name(new) {
-        push(make_change(
-            Severity::Breaking,
-            ChangeCategory::Schema,
-            ChangeKind::Modified,
-            path,
-            "Schema type changed",
-            "The schema data type changed.",
-            Some(type_name(old).into()),
-            Some(type_name(new).into()),
-            "Clients expecting the old type may fail parsing.",
-            "Avoid changing types; add new fields instead.",
-            vec!["schema".into()],
-        ));
-        return;
-    }
-
     match (old, new) {
         (Type::String(old_s), Type::String(new_s)) => {
             compare_string_type(path, old_s, new_s, request, push);
@@ -706,7 +975,10 @@ fn compare_array_type(
     );
     if old.unique_items != new.unique_items {
         push(make_change(
-            Severity::Warning,
+            constraint_severity(
+                request,
+                Effect::of_presence(old.unique_items, new.unique_items),
+            ),
             ChangeCategory::Schema,
             ChangeKind::Modified,
             path,
@@ -892,23 +1164,87 @@ fn compare_object_type(
         push,
     );
 
-    if old.additional_properties != new.additional_properties && request {
-        push(make_change(
-            Severity::Warning,
-            ChangeCategory::Schema,
-            ChangeKind::Modified,
-            path,
-            "Additional properties policy changed",
-            "additionalProperties behavior changed.",
-            Some(format!("{:?}", old.additional_properties)),
-            Some(format!("{:?}", new.additional_properties)),
-            "Clients sending extra fields may be rejected.",
-            "Keep additionalProperties permissive on requests.",
-            vec!["schema".into()],
-        ));
-    }
+    compare_additional_properties(
+        ctx,
+        path,
+        old.additional_properties.as_ref(),
+        new.additional_properties.as_ref(),
+        request,
+        push,
+    );
 }
 
+fn compare_additional_properties(
+    ctx: &SchemaCompareCtx<'_>,
+    path: &str,
+    old: Option<&AdditionalProperties>,
+    new: Option<&AdditionalProperties>,
+    request: bool,
+    push: &mut dyn FnMut(Change),
+) {
+    #[derive(Clone, Copy)]
+    enum Policy<'s> {
+        Anything,
+        Limited(&'s ReferenceOr<Schema>),
+        Nothing,
+    }
+    let policy = |value, refs| match value {
+        None | Some(&AdditionalProperties::Any(true)) => Policy::Anything,
+        Some(AdditionalProperties::Any(false)) => Policy::Nothing,
+        Some(AdditionalProperties::Schema(schema)) => match Accepts::of(schema, refs) {
+            Accepts::Anything => Policy::Anything,
+            Accepts::Something => Policy::Limited(schema.as_ref()),
+            Accepts::Nothing => Policy::Nothing,
+        },
+    };
+    let (old, new) = (policy(old, ctx.old_refs), policy(new, ctx.new_refs));
+    let (severity, impact) = match (old, new, request) {
+        (Policy::Anything, Policy::Anything, _) | (Policy::Nothing, Policy::Nothing, _) => return,
+        (Policy::Limited(old), Policy::Limited(new), _) => {
+            let path = format!("{path}.additionalProperties");
+            ctx.compare_nested(&path, old, new, request, push);
+            return;
+        }
+        (_, Policy::Nothing, true) => (
+            Severity::Breaking,
+            "Clients sending other properties will be rejected.",
+        ),
+        (Policy::Anything, Policy::Limited(_), true) => (
+            Severity::LikelyBreaking,
+            "Clients sending other properties may be rejected.",
+        ),
+        (Policy::Limited(_), Policy::Nothing, false) => (
+            Severity::LikelyBreaking,
+            "Clients reading these properties will not find them.",
+        ),
+        (Policy::Limited(_), Policy::Anything, false) => (
+            Severity::LikelyBreaking,
+            "Clients may receive properties with values they do not expect.",
+        ),
+        // Clients are expected to ignore properties that they do not know.
+        _ => (Severity::Safe, "Existing clients are unaffected."),
+    };
+    let label = |policy| match policy {
+        Policy::Anything => "any".to_string(),
+        Policy::Limited(schema) => Node::from(schema).label(),
+        Policy::Nothing => "none".to_string(),
+    };
+    push(make_change(
+        severity,
+        ChangeCategory::Schema,
+        ChangeKind::Modified,
+        path,
+        "Additional properties policy changed",
+        "The properties that are allowed without being listed changed.",
+        Some(label(old)),
+        Some(label(new)),
+        impact,
+        "Keep additionalProperties permissive on requests.",
+        vec!["schema".into()],
+    ));
+}
+
+/// Compares everything but the type.
 fn compare_any_schema(
     ctx: &SchemaCompareCtx<'_>,
     path: &str,
@@ -917,22 +1253,6 @@ fn compare_any_schema(
     request: bool,
     push: &mut dyn FnMut(Change),
 ) {
-    if old.typ != new.typ {
-        push(make_change(
-            Severity::Breaking,
-            ChangeCategory::Schema,
-            ChangeKind::Modified,
-            path,
-            "Schema type changed",
-            "The schema data type changed.",
-            old.typ.clone(),
-            new.typ.clone(),
-            "Clients expecting the old type may fail parsing.",
-            "Avoid changing types; add new fields instead.",
-            vec!["schema".into()],
-        ));
-    }
-
     compare_optional_field(path, "pattern", &old.pattern, &new.pattern, request, push);
     compare_format(path, old.format.clone(), new.format.clone(), request, push);
     compare_length(
@@ -1076,6 +1396,22 @@ fn single_branch(
     }))
 }
 
+/// A composition whose only branch is a composition means the same as that one.
+fn unwrap_composition<'s>(schema: &'s Schema, refs: &SpecRefs<'s>) -> &'s Schema {
+    let Some((_, [only])) = composition(&schema.schema_kind) else {
+        return schema;
+    };
+    match Node::from(only).resolve(refs) {
+        Some(inner)
+            if composition(&inner.schema_kind).is_some_and(|(_, items)| items.len() > 1)
+                && !keywords::has_any(inner) =>
+        {
+            inner
+        }
+        _ => schema,
+    }
+}
+
 /// The keyword and branches of a schema that only combines others.
 fn composition(kind: &SchemaKind) -> Option<(&'static str, &[ReferenceOr<Schema>])> {
     match kind {
@@ -1145,7 +1481,8 @@ fn compare_composition(
     }
 
     for (index, old_item, new_item) in pairs {
-        ctx.compare_nodes(
+        ctx.compare_nodes_as(
+            Role::Branch,
             &format!("{comp_path}[{index}]"),
             Some(old_item.into()),
             Some(new_item.into()),
@@ -1189,9 +1526,10 @@ fn compare_numeric_constraints(
         request,
         push,
     );
-    if old_excl_min != new_excl_min {
+    // With another limit, it does not matter whether the limit itself is included.
+    if old_excl_min != new_excl_min && old_min.is_some() && old_min == new_min {
         push(make_change(
-            Severity::Warning,
+            constraint_severity(request, Effect::of_presence(old_excl_min, new_excl_min)),
             ChangeCategory::Schema,
             ChangeKind::Modified,
             path,
@@ -1204,9 +1542,9 @@ fn compare_numeric_constraints(
             vec!["schema".into()],
         ));
     }
-    if old_excl_max != new_excl_max {
+    if old_excl_max != new_excl_max && old_max.is_some() && old_max == new_max {
         push(make_change(
-            Severity::Warning,
+            constraint_severity(request, Effect::of_presence(old_excl_max, new_excl_max)),
             ChangeCategory::Schema,
             ChangeKind::Modified,
             path,
@@ -1314,7 +1652,7 @@ fn compare_format(
         (Some(old), Some(new)) if new < old && request => Severity::Breaking,
         (Some(old), Some(new)) if new > old && !request => Severity::LikelyBreaking,
         (Some(old), Some(new)) if new != old => Severity::Safe,
-        _ => constraint_severity(request, new.is_none()),
+        _ => constraint_severity(request, Effect::of_presence(old.is_some(), new.is_some())),
     };
     push_constraint_change(path, "format", old, new, severity, push);
 }
@@ -1371,7 +1709,14 @@ pub(crate) fn compare_bound<T: std::fmt::Display + PartialOrd>(
         field,
         old.map(|v| v.to_string()),
         new.map(|v| v.to_string()),
-        constraint_severity(request, relaxed),
+        constraint_severity(
+            request,
+            if relaxed {
+                Effect::Relaxed
+            } else {
+                Effect::Tightened
+            },
+        ),
         push,
     );
 }
@@ -1392,16 +1737,17 @@ fn compare_optional_field<T: std::fmt::Display + PartialEq>(
         field,
         old.as_ref().map(|v| v.to_string()),
         new.as_ref().map(|v| v.to_string()),
-        constraint_severity(request, new.is_none()),
+        constraint_severity(request, Effect::of_presence(old.is_some(), new.is_some())),
         push,
     );
 }
 
-pub(crate) fn constraint_severity(request: bool, relaxed: bool) -> Severity {
-    match (request, relaxed) {
-        (true, true) => Severity::Safe,
-        (true, false) => Severity::LikelyBreaking,
-        (false, _) => Severity::Warning,
+/// Clients can only be surprised by requests that allow less and responses that allow more.
+pub(crate) fn constraint_severity(request: bool, effect: Effect) -> Severity {
+    match (request, effect) {
+        (true, Effect::Relaxed) | (false, Effect::Tightened) => Severity::Safe,
+        (true, _) | (false, Effect::Relaxed) => Severity::LikelyBreaking,
+        (false, Effect::Unclear) => Severity::Warning,
     }
 }
 

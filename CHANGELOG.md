@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+Some changes are judged differently than before, so a pipeline with `--fail-on` can have another
+result for the same specifications.
+
+### Added
+
+- A changed `style` or `explode` of a list or object parameter is reported as breaking
+- Changed values of maps (`additionalProperties` with a schema) are compared like other schemas,
+  also in responses, where they were not reported at all
+- `benches/real_specs.py` measures the speed with the specifications of large public APIs
+
+### Changed
+
+- Replacing `integer` by `number`, or a type by any type, is safe in requests, and the other way
+  around in responses
+- Removing a media type is breaking, unless a range such as `image/*` still accepts it in requests
+- `additionalProperties: false` is breaking in requests; limiting other properties to a schema is
+  likely breaking
+- Limits such as `maxLength`, `pattern`, and `uniqueItems` are likely breaking when a request gets
+  stricter or a response less strict, and safe the other way around
+- Removing or renaming a component schema is a warning, as its contents are compared wherever it
+  is used
+- `oneOf` replaced by `anyOf` is a warning, and the branches are compared
+- When a range replaces a media type in a request, the content is compared with that of the range
+
+### Fixed
+
+- Moving from 3.0 to 3.1 no longer reports changes for references to nullable schemas, unions of
+  plain types, and types that repeat what the branches next to them say
+- Whether null is allowed is judged for a composition as a whole, not for each branch
+- Upper and lower case in the names of media types makes no difference
+- Schemas that allow anything are no longer reported as a limit in `additionalProperties`,
+  `patternProperties`, and `dependentSchemas`
+
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed
@@ -51,6 +87,7 @@ here.
 - `$dynamicRef`, `$anchor`, `$id`, and dialects set with `jsonSchemaDialect` are not resolved
 - `$ref`s to URLs are not downloaded
 
-[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/dehghandehnaviamin/api_diff/releases/tag/v0.2.0
