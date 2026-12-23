@@ -1,4 +1,4 @@
-name: api_diff - OpenAPI breaking changes
+name: specquake - OpenAPI breaking changes
 description: OpenAPI diff for pull requests that finds breaking changes, comments the report, and fails the check
 author: dehghandehnaviamin
 branding:
@@ -17,7 +17,7 @@ inputs:
     description: Fail on changes of this severity or worse (breaking, likely-breaking, warning), or none
     default: breaking
   config:
-    description: Path of the configuration file (by default api_diff.toml, if there is one)
+    description: Path of the configuration file (by default specquake.toml, if there is one)
   comment:
     description: Report on the pull request as a comment that later runs update
     default: 'true'
@@ -25,7 +25,7 @@ inputs:
     description: Also write a SARIF report to this path
   version:
     description: >-
-      Release to use, such as v0.2.0, or "installed" to use the api_diff on the PATH. By default,
+      Release to use, from v0.5.0 on, or "installed" to use the specquake on the PATH. By default,
       the version of this action, or the latest release
   github-token:
     description: Token for the comment. It needs the pull-requests write permission
@@ -45,7 +45,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install api_diff
+    - name: Install specquake
       if: inputs.version != 'installed'
       shell: bash
       env:

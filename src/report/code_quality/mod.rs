@@ -1,5 +1,5 @@
 use crate::diff::{DiffReport, Severity};
-use crate::errors::{ApiDiffError, Result};
+use crate::errors::{Result, SpecquakeError};
 use crate::parser::ParsedSpec;
 use crate::report::finding::{file_name, message, reported, rule_id};
 use serde_json::json;
@@ -33,7 +33,7 @@ pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
             "location": { "path": file, "lines": { "begin": place.line } },
         }));
     }
-    serde_json::to_string_pretty(&findings).map_err(|e| ApiDiffError::Report(e.to_string()))
+    serde_json::to_string_pretty(&findings).map_err(|e| SpecquakeError::Report(e.to_string()))
 }
 
 fn severity(severity: Severity) -> &'static str {

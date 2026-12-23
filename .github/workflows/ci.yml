@@ -30,7 +30,7 @@ jobs:
         run: cargo build --release
       - name: Integration smoke test
         run: |
-          ./target/release/api_diff \
+          ./target/release/specquake \
             examples/specs/petstore-v1.yaml \
             examples/specs/petstore-v2.yaml \
             --html report.html \
@@ -62,7 +62,7 @@ jobs:
           version: installed
           old: HEAD:examples/specs/petstore-v1.yaml
           spec: examples/specs/petstore-v2.yaml
-          sarif: api_diff.sarif
+          sarif: specquake.sarif
           comment: false
       - name: Check the result
         env:
@@ -71,7 +71,7 @@ jobs:
         run: |
           test "$OUTCOME" = failure
           test "$BUMP" = MAJOR
-          test -s api_diff.sarif
+          test -s specquake.sarif
           bash -n action/*.sh packaging/*.sh
           shellcheck action/*.sh packaging/*.sh gitlab/*.sh
 
@@ -85,8 +85,16 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      # Releases before 0.5.0 have another name, so there is nothing to install until then.
+      - name: Look up the latest release
+        id: latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" >> "$GITHUB_OUTPUT"
       - name: Compare with the latest release
         id: compare
+        if: steps.latest.outputs.tag != 'v0.4.0'
         uses: ./
         with:
           old: examples/specs/petstore-v1.yaml
@@ -94,6 +102,7 @@ jobs:
           fail-on: none
           comment: false
       - name: Check the result
+        if: steps.latest.outputs.tag != 'v0.4.0'
         shell: bash
         env:
           BUMP: ${{ steps.compare.outputs.version-bump }}

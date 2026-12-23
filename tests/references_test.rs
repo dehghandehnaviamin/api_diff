@@ -1,9 +1,9 @@
 //! Specifications that are split over several files, or that refer to places inside themselves.
 #![allow(clippy::expect_used, clippy::panic)]
 
-use api_diff::diff::{self, DiffReport, Severity};
-use api_diff::parser::{parse_file, ParsedSpec};
 use openapiv3::ReferenceOr;
+use specquake::diff::{self, DiffReport, Severity};
+use specquake::parser::{parse_file, ParsedSpec};
 use std::path::Path;
 
 const ROOT: &str = r##"openapi: 3.0.3
@@ -223,7 +223,7 @@ fn follows_references_into_the_middle_of_the_document() {
                 } } } },
             },
         });
-        api_diff::parser::parse_content(Path::new("spec.json"), &spec.to_string()).expect("parse")
+        specquake::parser::parse_content(Path::new("spec.json"), &spec.to_string()).expect("parse")
     };
     let report = compare(&spec("string"), &spec("integer"));
     assert_eq!(report.compatibility.breaking_count, 2);

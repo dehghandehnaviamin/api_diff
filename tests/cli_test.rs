@@ -14,11 +14,11 @@ const NEW: &str = concat!(
 );
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_api_diff"))
+    Command::new(env!("CARGO_BIN_EXE_specquake"))
         .current_dir(dir)
         .args(args)
         .output()
-        .expect("run api_diff")
+        .expect("run specquake")
 }
 
 fn write(dir: &Path, name: &str, content: &str) {
@@ -69,11 +69,11 @@ fn broken_configuration_is_an_error() {
         "[rules]\ntreat_likely_breaking = true\n",
         "[[ignore]]\npath = \"a\"\nlevel = \"WARNING\"\n",
     ] {
-        write(dir.path(), "api_diff.toml", content);
+        write(dir.path(), "specquake.toml", content);
         let output = run(dir.path(), &[OLD, NEW, "-q"]);
         assert_eq!(output.status.code(), Some(2), "{content}");
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(stderr.contains("api_diff.toml"), "{stderr}");
+        assert!(stderr.contains("specquake.toml"), "{stderr}");
     }
 }
 
@@ -82,7 +82,7 @@ fn html_theme_comes_from_the_configuration_unless_given() {
     let dir = tempfile::tempdir().expect("tempdir");
     write(
         dir.path(),
-        "api_diff.toml",
+        "specquake.toml",
         "[theme]\ndefault = \"light\"\n",
     );
     let html = |args: &[&str]| {
@@ -94,8 +94,31 @@ fn html_theme_comes_from_the_configuration_unless_given() {
         assert!(run(dir.path(), &args).status.success());
         std::fs::read_to_string(dir.path().join("r.html")).expect("report")
     };
-    assert!(html(&[]).contains("data-theme=\"light\""));
-    assert!(html(&["--theme", "dark"]).contains("data-theme=\"dark\""));
+    assert!(html(&[]).contains("<html lang=\"en\" data-theme=\"light\""));
+    assert!(html(&["--theme", "dark"]).contains("<html lang=\"en\" data-theme=\"dark\""));
+}
+
+#[test]
+fn configuration_with_the_old_name_is_read_unless_there_is_a_new_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let theme = || {
+        let output = run(dir.path(), &[OLD, NEW, "--html", "r.html"]);
+        assert!(output.status.success(), "{output:?}");
+        let html = std::fs::read_to_string(dir.path().join("r.html")).expect("report");
+        html.contains("<html lang=\"en\" data-theme=\"light\"")
+    };
+    write(
+        dir.path(),
+        "api_diff.toml",
+        "[theme]\ndefault = \"light\"\n",
+    );
+    assert!(theme());
+    write(
+        dir.path(),
+        "specquake.toml",
+        "[theme]\ndefault = \"dark\"\n",
+    );
+    assert!(!theme());
 }
 
 fn git(dir: &Path, args: &[&str]) {

@@ -4,7 +4,7 @@ pub mod lower;
 pub mod source;
 pub mod visit;
 
-use crate::errors::{ApiDiffError, Result};
+use crate::errors::{Result, SpecquakeError};
 use crate::utils::detect_format;
 use indexmap::IndexMap;
 use link::{Document, Target};
@@ -60,7 +60,7 @@ pub(crate) fn parse_value(path: &Path, content: &str) -> Result<Value> {
         // JSON is YAML too, so this is also right for names without an extension.
         _ => serde_yaml::from_str(content).map_err(|e| e.to_string()),
     }
-    .map_err(|message| ApiDiffError::parse(path, message))
+    .map_err(|message| SpecquakeError::parse(path, message))
 }
 
 fn parse(source: &Source, content: &str) -> Result<ParsedSpec> {
@@ -74,7 +74,7 @@ fn parse(source: &Source, content: &str) -> Result<ParsedSpec> {
         .to_string();
 
     if !raw_version.starts_with("3.0") && !raw_version.starts_with("3.1") {
-        return Err(ApiDiffError::UnsupportedVersion {
+        return Err(SpecquakeError::UnsupportedVersion {
             path,
             version: raw_version,
         });
@@ -88,11 +88,11 @@ fn parse(source: &Source, content: &str) -> Result<ParsedSpec> {
     lower::simplify(&mut linked.value);
     let webhooks = match linked.value.get_mut("webhooks").map(Value::take) {
         Some(items) if has_webhooks && !items.is_null() => serde_json::from_value(items)
-            .map_err(|e| ApiDiffError::parse(&path, format!("webhooks: {e}")))?,
+            .map_err(|e| SpecquakeError::parse(&path, format!("webhooks: {e}")))?,
         _ => IndexMap::new(),
     };
     let spec: OpenAPI = serde_json::from_value(linked.value)
-        .map_err(|e| ApiDiffError::parse(&path, e.to_string()))?;
+        .map_err(|e| SpecquakeError::parse(&path, e.to_string()))?;
 
     Ok(ParsedSpec {
         path,

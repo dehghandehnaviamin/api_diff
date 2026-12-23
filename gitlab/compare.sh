@@ -1,20 +1,20 @@
 #!/bin/sh
 # Compares the specification of a merge request with the one on the target branch, keeps a comment
 # on the merge request up to date, and fails if the changes are severe enough. The container image
-# has this script as `api_diff_gitlab`. It writes api-diff.html, api-diff.md and
-# api-diff-code-quality.json.
+# has this script as `specquake_gitlab`. It writes specquake.html, specquake.md and
+# specquake-code-quality.json.
 #
-# API_DIFF_SPEC     path of the specification, from the root of the repository
-# API_DIFF_OLD      what to compare with: a file, or REVISION:PATH (default: the target branch)
-# API_DIFF_FAIL_ON  breaking (default), likely-breaking, warning, or none
-# API_DIFF_CONFIG   path of the configuration file (default: api_diff.toml, if there is one)
-# API_DIFF_TOKEN    access token with the `api` scope for the comment. Without one, no comment
+# SPECQUAKE_SPEC     path of the specification, from the root of the repository
+# SPECQUAKE_OLD      what to compare with: a file, or REVISION:PATH (default: the target branch)
+# SPECQUAKE_FAIL_ON  breaking (default), likely-breaking, warning, or none
+# SPECQUAKE_CONFIG   path of the configuration file (default: specquake.toml, if there is one)
+# SPECQUAKE_TOKEN    access token with the `api` scope for the comment. Without one, no comment
 set -eu
 
-spec="${API_DIFF_SPEC:?Set API_DIFF_SPEC to the path of the specification}"
+spec="${SPECQUAKE_SPEC:?Set SPECQUAKE_SPEC to the path of the specification}"
 spec="${spec#./}"
-old="${API_DIFF_OLD:-}"
-fail_on="${API_DIFF_FAIL_ON:-breaking}"
+old="${SPECQUAKE_OLD:-}"
+fail_on="${SPECQUAKE_FAIL_ON:-breaking}"
 merge_request="${CI_MERGE_REQUEST_IID:-}"
 
 tmp="$(mktemp -d)"
@@ -44,10 +44,10 @@ find_comment() {
   done
 }
 
-# Reports api-diff.md. Without changes, only an earlier comment is worth updating.
+# Reports specquake.md. Without changes, only an earlier comment is worth updating.
 comment() {
   # Not an argument of curl, because other processes can see those.
-  printf 'PRIVATE-TOKEN: %s\n' "$API_DIFF_TOKEN" > "$tmp/headers"
+  printf 'PRIVATE-TOKEN: %s\n' "$SPECQUAKE_TOKEN" > "$tmp/headers"
   # Servers with a certificate of their own. The runner may only know part of the chain of others.
   if [ -s "${CI_SERVER_TLS_CA_FILE:-}" ]; then
     cat "$CI_SERVER_TLS_CA_FILE" > "$tmp/ca.crt"
@@ -58,7 +58,7 @@ comment() {
 
   notes="projects/$CI_MERGE_REQUEST_PROJECT_ID/merge_requests/$merge_request/notes"
   # One comment per specification, recognized by a marker that readers do not see.
-  marker="<!-- api_diff $(printf %s "$spec" | git hash-object --stdin) -->"
+  marker="<!-- specquake $(printf %s "$spec" | git hash-object --stdin) -->"
   api GET user > "$tmp/user.json" || return
   me="$(jq .id "$tmp/user.json")" || return
   existing="$(find_comment)" || return
@@ -68,7 +68,7 @@ comment() {
     echo "$marker"
     # GitLab accepts more, but nobody reads it in a comment.
     LC_ALL=C awk '{ size += length($0) + 1 } size > 60000 { cut = 1; exit } { print }
-      END { if (cut) print "\n_The report is too long for a comment._" }' api-diff.md
+      END { if (cut) print "\n_The report is too long for a comment._" }' specquake.md
     if [ -n "${CI_JOB_URL:-}" ]; then
       printf '\n[Full report](%s/artifacts/browse)\n' "$CI_JOB_URL"
     fi
@@ -83,17 +83,17 @@ comment() {
 
 comment_if_wanted() {
   if [ -z "$merge_request" ]; then return; fi
-  if [ -z "${API_DIFF_TOKEN:-}" ]; then
-    echo "No comment on the merge request, because API_DIFF_TOKEN is not set."
+  if [ -z "${SPECQUAKE_TOKEN:-}" ]; then
+    echo "No comment on the merge request, because SPECQUAKE_TOKEN is not set."
     return
   fi
   comment "$1" ||
-    echo "WARNING: Could not comment on the merge request. API_DIFF_TOKEN needs the 'api' scope and the Reporter role." >&2
+    echo "WARNING: Could not comment on the merge request. SPECQUAKE_TOKEN needs the 'api' scope and the Reporter role." >&2
 }
 
 if [ -z "$old" ]; then
   # GitLab only shows the findings of a merge request if the target branch has a report as well.
-  echo "[]" > api-diff-code-quality.json
+  echo "[]" > specquake-code-quality.json
   if [ -z "$merge_request" ]; then
     echo "Not a merge request, so there is nothing to compare."
     exit 0
@@ -107,23 +107,23 @@ if [ -z "$old" ]; then
     exit 2
   fi
   if ! git cat-file -e "$base:$spec" 2> /dev/null; then
-    echo "$spec does not exist on the target branch, so there is nothing to compare." | tee api-diff.md
+    echo "$spec does not exist on the target branch, so there is nothing to compare." | tee specquake.md
     comment_if_wanted 0
     exit 0
   fi
   old="$base:$spec"
 fi
 
-set -- "$old" "$spec" --quiet --json "$tmp/report.json" --html api-diff.html \
-  --markdown api-diff.md --code-quality api-diff-code-quality.json
-if [ -n "${API_DIFF_CONFIG:-}" ]; then set -- "$@" --config "$API_DIFF_CONFIG"; fi
+set -- "$old" "$spec" --quiet --json "$tmp/report.json" --html specquake.html \
+  --markdown specquake.md --code-quality specquake-code-quality.json
+if [ -n "${SPECQUAKE_CONFIG:-}" ]; then set -- "$@" --config "$SPECQUAKE_CONFIG"; fi
 # What is already on a branch was accepted when it was merged.
 if [ "$fail_on" != none ] && [ -n "$merge_request" ]; then set -- "$@" --fail-on "$fail_on"; fi
 
 status=0
-api_diff "$@" || status=$?
+specquake "$@" || status=$?
 if [ "$status" -gt 1 ]; then
-  echo "ERROR: api_diff could not compare the specifications." >&2
+  echo "ERROR: specquake could not compare the specifications." >&2
   exit "$status"
 fi
 

@@ -1,6 +1,6 @@
 //! Where a specification is read from: a file, or a revision in the current git repository.
 
-use crate::errors::{ApiDiffError, Result};
+use crate::errors::{Result, SpecquakeError};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -40,13 +40,13 @@ impl Source {
             return file();
         }
         if path.starts_with("//") {
-            return Err(ApiDiffError::Other(format!(
+            return Err(SpecquakeError::Other(format!(
                 "cannot read '{}': download the specification first, URLs are not supported",
                 arg.display()
             )));
         }
         if revision.starts_with('-') {
-            return Err(ApiDiffError::Other(format!(
+            return Err(SpecquakeError::Other(format!(
                 "'{revision}' is not a git revision"
             )));
         }
@@ -58,7 +58,7 @@ impl Source {
             normalize(path)
         };
         let path = path.ok_or_else(|| {
-            ApiDiffError::Other(format!("'{}' is outside the repository", arg.display()))
+            SpecquakeError::Other(format!("'{}' is outside the repository", arg.display()))
         })?;
         Ok(Self::Git {
             revision: revision.to_string(),
@@ -87,7 +87,7 @@ impl Source {
     pub fn read(&self) -> Result<String> {
         match self {
             Self::File(path) => {
-                std::fs::read_to_string(path).map_err(|source| ApiDiffError::IoRead {
+                std::fs::read_to_string(path).map_err(|source| SpecquakeError::IoRead {
                     path: path.clone(),
                     source,
                 })
@@ -144,10 +144,11 @@ impl Source {
             } else {
                 path
             };
-            path.canonicalize().map_err(|source| ApiDiffError::IoRead {
-                path: path.to_path_buf(),
-                source,
-            })
+            path.canonicalize()
+                .map_err(|source| SpecquakeError::IoRead {
+                    path: path.to_path_buf(),
+                    source,
+                })
         };
         let file = canonical(path)?;
         let directory = root.parent().unwrap_or(Path::new(""));
@@ -157,7 +158,7 @@ impl Source {
                 return Self::File(file).read();
             }
         }
-        Err(ApiDiffError::Other(format!(
+        Err(SpecquakeError::Other(format!(
             "did not read '{}', which is outside of the working directory and the directory of \
              the specification",
             path.display()
@@ -224,15 +225,15 @@ fn git(args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)
         .output()
-        .map_err(|e| ApiDiffError::Other(format!("failed to run git: {e}")))?;
+        .map_err(|e| SpecquakeError::Other(format!("failed to run git: {e}")))?;
     if !output.status.success() {
-        return Err(ApiDiffError::Other(format!(
+        return Err(SpecquakeError::Other(format!(
             "git: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
     String::from_utf8(output.stdout)
-        .map_err(|_| ApiDiffError::Other(format!("git {}: not UTF-8 text", args.join(" "))))
+        .map_err(|_| SpecquakeError::Other(format!("git {}: not UTF-8 text", args.join(" "))))
 }
 
 #[cfg(test)]

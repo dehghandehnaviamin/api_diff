@@ -1,0 +1,14 @@
+# Points people who install the old name to the new one.
+[package]
+name = "api_diff"
+version = "0.5.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Renamed to specquake, an OpenAPI diff tool that detects breaking changes"
+license = "MIT"
+repository = "https://github.com/dehghandehnaviamin/specquake"
+readme = "README.md"
+
+[dependencies]
+clap = "4.5"
+specquake = "0.5"

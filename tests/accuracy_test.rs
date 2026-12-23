@@ -1,9 +1,9 @@
 //! Changes with a known answer: what clients notice when a schema changes, by direction.
 #![allow(clippy::expect_used)]
 
-use api_diff::diff::{self, DiffReport, Severity};
-use api_diff::parser::parse_content;
 use serde_json::{json, Value};
+use specquake::diff::{self, DiffReport, Severity};
+use specquake::parser::parse_content;
 use std::path::Path;
 use Severity::{Breaking, LikelyBreaking, Safe, Warning};
 

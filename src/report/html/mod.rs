@@ -13,7 +13,7 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>API Diff — {old_title} → {new_title}</title>
+  <title>specquake — {old_title} → {new_title}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -258,7 +258,7 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
 <body>
   <div class="layout">
     <aside class="sidebar">
-      <div class="logo"><span>◆</span> API Diff</div>
+      <div class="logo"><span>◆</span> specquake</div>
       <div class="logo-sub">API Compatibility Report</div>
       <div class="nav-section">Overview</div>
       <a class="nav-link active" href="#summary">Executive Summary</a>
@@ -445,7 +445,7 @@ pub fn render(report: &DiffReport, options: ReportOptions) -> String {
     document.getElementById('collapse-all').onclick = () => document.querySelectorAll('.change-item').forEach(el => el.classList.remove('expanded'));
     document.getElementById('export-json').onclick = () => {{
       const blob = new Blob([JSON.stringify(REPORT, null, 2)], {{type:'application/json'}});
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'api-diff-report.json'; a.click();
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'specquake-report.json'; a.click();
     }};
 
     document.querySelectorAll('[data-filter-group] .chip').forEach(chip => {{

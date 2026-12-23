@@ -1,15 +1,15 @@
-use api_diff::cli::Cli;
 use clap::Parser;
+use specquake::cli::Cli;
 
 fn main() {
     let cli = Cli::parse();
 
     let filter = if cli.behavior.quiet {
-        "api_diff=error"
+        "specquake=error"
     } else if cli.behavior.verbose {
-        "api_diff=debug"
+        "specquake=debug"
     } else {
-        "api_diff=info"
+        "specquake=info"
     };
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -17,7 +17,7 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
 
-    let code = match api_diff::run(cli) {
+    let code = match specquake::run(cli) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");

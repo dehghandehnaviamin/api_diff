@@ -45,18 +45,25 @@ pub struct RuleConfig {
 impl Config {
     pub fn load(path: &Path) -> crate::errors::Result<Self> {
         let content = std::fs::read_to_string(path).map_err(|source| {
-            crate::errors::ApiDiffError::IoRead {
+            crate::errors::SpecquakeError::IoRead {
                 path: path.to_path_buf(),
                 source,
             }
         })?;
         toml::from_str(&content)
-            .map_err(|e| crate::errors::ApiDiffError::Config(format!("{}: {e}", path.display())))
+            .map_err(|e| crate::errors::SpecquakeError::Config(format!("{}: {e}", path.display())))
     }
 
     /// Loads the configuration from the working directory, if there is one.
     pub fn discover() -> crate::errors::Result<Option<Self>> {
-        for candidate in ["api_diff.toml", ".api_diff.toml"] {
+        // specquake was called api_diff before 0.5.0.
+        let candidates = [
+            "specquake.toml",
+            ".specquake.toml",
+            "api_diff.toml",
+            ".api_diff.toml",
+        ];
+        for candidate in candidates {
             let path = Path::new(candidate);
             if path.exists() {
                 return Self::load(path).map(Some);

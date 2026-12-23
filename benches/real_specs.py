@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Times api_diff on the public specifications of large APIs, optionally next to other tools.
+"""Times specquake on the public specifications of large APIs, optionally next to other tools.
 
     cargo build --release
     python3 benches/real_specs.py
@@ -73,7 +73,7 @@ def main():
     if unknown or options.runs < 1:
         parser.error(f"unknown specification: {', '.join(unknown)}" if unknown else "--runs has to be positive")
 
-    commands = [f"{shlex.quote(str(ROOT / 'target/release/api_diff'))} {{old}} {{new}}", *options.others]
+    commands = [f"{shlex.quote(str(ROOT / 'target/release/specquake'))} {{old}} {{new}}", *options.others]
     print(f"{'specification':14} {'median':>9} {'fastest':>9} {'slowest':>9} {'memory':>8}  tool")
     for name in options.specs or SPECS:
         old, new = (download(name, side, url) for side, url in zip(("old", "new"), SPECS[name]))

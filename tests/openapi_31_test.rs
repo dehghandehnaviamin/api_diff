@@ -2,9 +2,9 @@
 //! can say is compared.
 #![allow(clippy::expect_used)]
 
-use api_diff::diff::{self, Change, DiffReport, Severity};
-use api_diff::parser::{parse_content, ParsedSpec};
 use serde_json::{json, Value};
+use specquake::diff::{self, Change, DiffReport, Severity};
+use specquake::parser::{parse_content, ParsedSpec};
 use std::path::Path;
 
 fn parse(spec: &Value) -> ParsedSpec {

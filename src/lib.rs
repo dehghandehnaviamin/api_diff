@@ -100,7 +100,7 @@ fn load_config(cli: &Cli) -> Result<Config> {
 fn print_console_summary(report: &crate::diff::DiffReport) {
     println!();
     println!(
-        "  ◆ api_diff — {} → {}",
+        "  ◆ specquake — {} → {}",
         report.old_api.title, report.new_api.title
     );
     println!();

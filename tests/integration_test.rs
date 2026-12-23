@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used)]
 
-use api_diff::diff::{self, Severity};
-use api_diff::parser::parse_file;
+use specquake::diff::{self, Severity};
+use specquake::parser::parse_file;
 
 #[test]
 fn compare_petstore_detects_breaking_changes() {
@@ -40,10 +40,10 @@ fn json_and_markdown_reports_generate() {
     let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
 
-    let json = api_diff::report::json::render(&report).expect("json");
+    let json = specquake::report::json::render(&report).expect("json");
     assert!(json.contains("\"compatibility\""));
 
-    let md = api_diff::report::markdown::render(&report);
+    let md = specquake::report::markdown::render(&report);
     assert!(md.contains("Executive Summary"));
 }
 
@@ -54,10 +54,12 @@ fn html_report_is_self_contained() {
     let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
 
-    let html =
-        api_diff::report::html::render(&report, api_diff::report::ReportOptions { theme: "dark" });
+    let html = specquake::report::html::render(
+        &report,
+        specquake::report::ReportOptions { theme: "dark" },
+    );
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("API Diff"));
+    assert!(html.contains("specquake"));
     assert!(html.contains("Compatibility Score"));
 }
 
@@ -68,7 +70,7 @@ fn sarif_report_has_results() {
     let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
 
-    let sarif = api_diff::report::sarif::render(&report, &new).expect("sarif");
+    let sarif = specquake::report::sarif::render(&report, &new).expect("sarif");
     assert!(sarif.contains("\"version\": \"2.1.0\""));
     assert!(sarif.contains("\"results\""));
 }
@@ -85,12 +87,14 @@ fn html_report_does_not_execute_spec_content() {
                 "type": "object", "properties": { property: { "type": "string" } },
             } } },
         });
-        api_diff::parser::parse_content(std::path::Path::new("spec.json"), &spec.to_string())
+        specquake::parser::parse_content(std::path::Path::new("spec.json"), &spec.to_string())
             .expect("parse")
     };
     let report = diff::compare(&parse(payload), &parse("safe")).expect("compare");
-    let html =
-        api_diff::report::html::render(&report, api_diff::report::ReportOptions { theme: "dark" });
+    let html = specquake::report::html::render(
+        &report,
+        specquake::report::ReportOptions { theme: "dark" },
+    );
 
     assert!(!html.contains("<script>alert"));
     assert_eq!(html.matches("</script>").count(), 1);
@@ -103,8 +107,10 @@ fn html_report_script_uses_serialized_severity_and_category_names() {
     let old = parse_file(&root.join("examples/specs/petstore-v1.yaml")).expect("old");
     let new = parse_file(&root.join("examples/specs/petstore-v2.yaml")).expect("new");
     let report = diff::compare(&old, &new).expect("compare");
-    let html =
-        api_diff::report::html::render(&report, api_diff::report::ReportOptions { theme: "dark" });
+    let html = specquake::report::html::render(
+        &report,
+        specquake::report::ReportOptions { theme: "dark" },
+    );
 
     // The page filters on the JSON names, not on the labels shown to people.
     assert!(html.contains(r#""severity":"LIKELY_BREAKING""#));
@@ -155,7 +161,7 @@ fn sarif_points_at_the_server_that_changed() {
             "openapi: 3.0.3\ninfo: {{title: T, version: '1'}}\nservers:\n  - url: {}\n  - url: {}\npaths: {{}}\n",
             urls[0], urls[1]
         );
-        api_diff::parser::parse_content(std::path::Path::new("s.yaml"), &spec).expect("parse")
+        specquake::parser::parse_content(std::path::Path::new("s.yaml"), &spec).expect("parse")
     };
     let new = parse(["https://a.example", "https://c.example"]);
     let mut report =
@@ -163,7 +169,7 @@ fn sarif_points_at_the_server_that_changed() {
     for change in &mut report.changes {
         change.severity = Severity::Warning;
     }
-    let sarif = api_diff::report::sarif::render(&report, &new).expect("sarif");
+    let sarif = specquake::report::sarif::render(&report, &new).expect("sarif");
     let sarif: serde_json::Value = serde_json::from_str(&sarif).expect("json");
     let results = sarif["runs"][0]["results"].as_array().expect("results");
     let line = |value: &str| {
@@ -178,7 +184,7 @@ fn sarif_points_at_the_server_that_changed() {
     // Two servers were removed from the same place, and are still two results.
     let mut fingerprints: Vec<_> = results
         .iter()
-        .map(|r| r["partialFingerprints"]["apiDiff/v1"].to_string())
+        .map(|r| r["partialFingerprints"]["specquake/v1"].to_string())
         .collect();
     fingerprints.sort();
     fingerprints.dedup();

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+api_diff is now called **specquake**. The options, the reports, and the results are the same.
+
+### Changed
+
+- The command, the crate, the container image, the Homebrew formula, and the release files are named
+  `specquake`
+- The configuration file is `specquake.toml`. `api_diff.toml` still works
+- The action is `dehghandehnaviamin/specquake`. GitHub does not redirect workflows that use the old
+  name, so they have to be changed
+- In GitLab, the variables start with `SPECQUAKE_`, such as `SPECQUAKE_TOKEN`, and the job writes
+  `specquake.html` and `specquake.md`
+- The first run on an open pull request writes a new comment instead of updating the one of api_diff
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
@@ -101,8 +116,9 @@ here.
 - `$dynamicRef`, `$anchor`, `$id`, and dialects set with `jsonSchemaDialect` are not resolved
 - `$ref`s to URLs are not downloaded
 
-[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.1...v0.3.0
-[0.2.1]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/dehghandehnaviamin/api_diff/releases/tag/v0.2.0
+[Unreleased]: https://github.com/dehghandehnaviamin/specquake/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/dehghandehnaviamin/specquake/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/dehghandehnaviamin/specquake/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/dehghandehnaviamin/specquake/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/dehghandehnaviamin/specquake/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/dehghandehnaviamin/specquake/releases/tag/v0.2.0

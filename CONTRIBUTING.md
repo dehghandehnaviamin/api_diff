@@ -1,12 +1,12 @@
-# Contributing to api_diff
+# Contributing to specquake
 
 Thank you for helping make API compatibility analysis better for everyone.
 
 ## Getting Started
 
 ```bash
-git clone https://github.com/dehghandehnaviamin/api_diff.git
-cd api_diff
+git clone https://github.com/dehghandehnaviamin/specquake.git
+cd specquake
 cargo build
 cargo test
 cargo run -- examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml --terminal
@@ -30,7 +30,7 @@ diff/         → change detection engine
 compatibility/→ scoring, semver, rule application
 rules/        → custom compatibility hooks
 report/       → JSON, Markdown, HTML, SARIF, Code Quality, TUI
-config/       → api_diff.toml
+config/       → specquake.toml
 theme/        → shared severity styling
 ```
 

@@ -8,9 +8,9 @@ use crate::parser::visit::{children, Kind};
 use serde_json::{json, Map, Value};
 
 /// Every type a value can have, when there is more than one.
-pub const TYPES: &str = "x-api-diff-types";
+pub const TYPES: &str = "x-specquake-types";
 /// JSON Schema keywords that are not in OpenAPI 3.0.
-pub const KEYWORDS: &str = "x-api-diff-keywords";
+pub const KEYWORDS: &str = "x-specquake-keywords";
 
 /// Keywords that are moved to [`KEYWORDS`].
 const EXTRA: [&str; 18] = [
