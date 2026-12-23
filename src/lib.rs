@@ -31,6 +31,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         || cli.output.json.is_some()
         || cli.output.markdown.is_some()
         || cli.output.sarif.is_some()
+        || cli.output.code_quality.is_some()
         || cli.output.csv.is_some()
         || cli.output.terminal;
 
@@ -59,6 +60,13 @@ pub fn run(cli: Cli) -> Result<i32> {
         crate::report::write_sarif(&report, &new, path)?;
         if !cli.behavior.quiet {
             eprintln!("SARIF report written to {}", path.display());
+        }
+    }
+
+    if let Some(path) = &cli.output.code_quality {
+        crate::report::write_code_quality(&report, &new, path)?;
+        if !cli.behavior.quiet {
+            eprintln!("Code Quality report written to {}", path.display());
         }
     }
 

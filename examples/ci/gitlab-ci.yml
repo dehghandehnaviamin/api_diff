@@ -1,18 +1,29 @@
 # GitLab CI example for api_diff
 #
-# Copy to .gitlab-ci.yml or include in your pipeline.
-
-stages:
-  - test
+# Copy the job to .gitlab-ci.yml. With GitLab 17 or newer and access to GitHub, including the
+# template is shorter, see "GitLab CI/CD" in the README.
 
 api-compatibility:
   stage: test
-  image: rust:latest
+  image:
+    name: ghcr.io/dehghandehnaviamin/api_diff:0.4.0 # or a copy in your own registry
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0" # the target branch is read from git
+    API_DIFF_SPEC: openapi.yaml
+    API_DIFF_FAIL_ON: breaking # or likely-breaking, warning, none
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Merge requests only show Code Quality findings if the target branch has a report as well.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  interruptible: true
   script:
-    - cargo install api_diff --locked
-    - api_diff openapi/baseline.yaml openapi/current.yaml --html api-diff.html --sarif api-diff.sarif --fail-on-breaking
+    - api_diff_gitlab
   artifacts:
+    when: always
+    expose_as: API changes
     paths:
       - api-diff.html
-      - api-diff.sarif
-    when: always
+      - api-diff.md
+    reports:
+      codequality: api-diff-code-quality.json

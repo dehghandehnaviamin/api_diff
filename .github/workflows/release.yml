@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - Dockerfile
+      - gitlab/**
       - packaging/**
   workflow_dispatch:
 
@@ -34,6 +35,8 @@ jobs:
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
           test "$GITHUB_REF_NAME" = "v$version"
           grep -q "^## \[$version\]" CHANGELOG.md
+          # GitLab jobs use the image that belongs to their template.
+          grep -q "default: ghcr.io/.*/api_diff:$version\$" gitlab/template.yml
       - run: cargo test --all --locked
       - run: cargo publish --dry-run --locked
 
@@ -177,6 +180,12 @@ jobs:
           docker buildx build --platform linux/amd64 --load -t api_diff:test .
           docker run --rm -v "$PWD:/work" api_diff:test \
             HEAD:examples/specs/petstore-v1.yaml examples/specs/petstore-v2.yaml
+          cat > "$RUNNER_TEMP/gitlab-job.sh" <<'EOF'
+          mapfile -t names < <(compgen -e | grep -E '^(CI|API_DIFF)_')
+          docker run --rm --network host --user "$(id -u):$(id -g)" -v /tmp:/tmp -w "$PWD" \
+            "${names[@]/#/--env=}" --entrypoint api_diff_gitlab api_diff:test
+          EOF
+          gitlab/test.py bash "$RUNNER_TEMP/gitlab-job.sh"
       - name: Log in
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:

@@ -1,17 +1,13 @@
 use crate::diff::{Change, DiffReport, Severity};
 use crate::errors::Result;
 use crate::parser::{locate::Locator, ParsedSpec};
+use crate::report::finding::{file_name, message, reported, rule_id};
 use serde_json::{json, Value};
-use std::path::{Component, Path};
 
 /// Renders a report with every result placed in `new`, the new specification.
 pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
     let locator = new.locator();
-    let reported: Vec<_> = report
-        .changes
-        .iter()
-        .filter(|c| c.severity <= Severity::Warning)
-        .collect();
+    let reported: Vec<_> = reported(report).collect();
 
     // One rule per kind of change, described by the first result that uses it.
     let mut rules: Vec<(String, &Change)> = Vec::new();
@@ -81,20 +77,6 @@ pub fn render(report: &DiffReport, new: &ParsedSpec) -> Result<String> {
         .map_err(|e| crate::errors::ApiDiffError::Report(e.to_string()))
 }
 
-/// `Property removed` in a schema is `schema/property-removed`. Some titles are shared by
-/// several categories, which need rules of their own.
-fn rule_id(change: &Change) -> String {
-    let slug = |text: &str| {
-        let words = text.split(|c: char| !c.is_ascii_alphanumeric());
-        words
-            .filter(|word| !word.is_empty())
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>()
-            .join("-")
-    };
-    format!("{}/{}", slug(change.category.label()), slug(&change.title))
-}
-
 fn level(severity: Severity) -> &'static str {
     match severity {
         Severity::Breaking | Severity::LikelyBreaking => "error",
@@ -103,59 +85,31 @@ fn level(severity: Severity) -> &'static str {
     }
 }
 
-fn message(change: &Change) -> String {
-    let values = match (&change.old_value, &change.new_value) {
-        (Some(old), Some(new)) => format!(" ({old} → {new})"),
-        _ => String::new(),
-    };
-    format!(
-        "{}: {}{values}. {}",
-        change.title, change.path, change.impact
-    )
-}
-
 fn location(change: &Change, locator: &Locator<'_>) -> Value {
     let mut location = json!({
         "logicalLocations": [{ "fullyQualifiedName": change.path }],
     });
     if let Some(place) = locator.locate(change) {
         location["physicalLocation"] = json!({
-            "artifactLocation": { "uri": file_uri(place.file) },
+            "artifactLocation": { "uri": uri(&file_name(place.file)) },
             "region": { "startLine": place.line },
         });
     }
     location
 }
 
-/// Relative to the working directory where possible, because code scanning matches files
-/// relative to the root of the repository.
-fn file_uri(file: &Path) -> String {
-    let working_dir = std::env::current_dir().ok();
-    let relative = working_dir
-        .as_deref()
-        .and_then(|dir| file.strip_prefix(dir).ok())
-        .unwrap_or(file);
+/// `path` as a URI reference.
+fn uri(path: &str) -> String {
     let mut uri = String::new();
-    if relative.is_absolute() {
+    if path.starts_with('/') {
         uri.push_str("file://");
     }
-    let mut first = true;
-    for component in relative.components() {
-        let part = match component {
-            Component::CurDir | Component::RootDir => continue,
-            other => other.as_os_str().to_string_lossy(),
-        };
-        if !first || relative.is_absolute() {
-            uri.push('/');
-        }
-        first = false;
-        for byte in part.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    uri.push(char::from(byte));
-                }
-                _ => uri.push_str(&format!("%{byte:02X}")),
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                uri.push(char::from(byte));
             }
+            _ => uri.push_str(&format!("%{byte:02X}")),
         }
     }
     uri
@@ -166,11 +120,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_uris_are_relative_and_escaped() {
-        assert_eq!(
-            file_uri(Path::new("./api/v1 #2.yaml")),
-            "api/v1%20%232.yaml"
-        );
-        assert_eq!(file_uri(Path::new("../a.yaml")), "../a.yaml");
+    fn uris_are_escaped() {
+        assert_eq!(uri("api/v1 #2.yaml"), "api/v1%20%232.yaml");
+        assert_eq!(uri("/api/a.yaml"), "file:///api/a.yaml");
     }
 }

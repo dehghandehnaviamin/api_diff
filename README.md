@@ -1,7 +1,8 @@
 # api_diff: OpenAPI diff and breaking change detection
 
 **api_diff** is an OpenAPI diff tool that finds breaking changes between two OpenAPI 3.0 or 3.1
-specifications, on the command line and [on pull requests](#github-actions).
+specifications, on the command line, [on pull requests](#github-actions), and
+[on GitLab merge requests](#gitlab-cicd).
 *Know if your API change is safe — before it ships.*
 
 [Features](#features) • [Quick Start](#quick-start) • [Reports](#reports) • [CI/CD](#cicd) • [Architecture](#architecture) • [Roadmap](#roadmap)
@@ -30,10 +31,10 @@ Built in Rust for speed, with a **premium HTML dashboard** and an **interactive 
 | **Severity classification** | `BREAKING` · `LIKELY BREAKING` · `WARNING` · `SAFE` · `INFORMATION`                   |
 | **Semantic versioning**     | Automatic `PATCH` / `MINOR` / `MAJOR` recommendation with explanation                 |
 | **Compatibility score**     | 0–100 score with risk level and confidence                                            |
-| **Reports**                 | Console, JSON, Markdown, HTML, SARIF, CSV                                             |
+| **Reports**                 | Console, JSON, Markdown, HTML, SARIF, GitLab Code Quality, CSV                        |
 | **Terminal UI**             | ratatui-powered interface with search, filters, diff viewer, vim keys                 |
 | **HTML dashboard**          | Dark/light themes, charts, side-by-side diffs, search & filters                       |
-| **CI/CD ready**             | GitHub Action, exit codes, git revisions, SARIF, GitLab / Azure DevOps examples        |
+| **CI/CD ready**             | GitHub Action, GitLab template, exit codes, git revisions, Azure DevOps example       |
 | **Configuration**           | `api_diff.toml` for ignore rules and severity overrides                               |
 
 
@@ -164,6 +165,7 @@ api_diff old.yaml new.yaml --html report.html
 api_diff old.yaml new.yaml --json report.json
 api_diff old.yaml new.yaml --markdown report.md
 api_diff old.yaml new.yaml --sarif report.sarif
+api_diff old.yaml new.yaml --code-quality report.json  # for GitLab
 api_diff old.yaml new.yaml --csv report.csv
 
 # Interactive terminal UI
@@ -250,7 +252,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dehghandehnaviamin/api_diff@v0.3.0
+      - uses: dehghandehnaviamin/api_diff@v0.4.0
         with:
           spec: openapi.yaml
 ```
@@ -273,7 +275,7 @@ To show changes on the lines of the specification, upload the SARIF report. This
 `security-events: write` permission:
 
 ```yaml
-      - uses: dehghandehnaviamin/api_diff@v0.3.0
+      - uses: dehghandehnaviamin/api_diff@v0.4.0
         with:
           spec: openapi.yaml
           sarif: api_diff.sarif
@@ -284,11 +286,76 @@ To show changes on the lines of the specification, upload the SARIF report. This
           category: api_diff
 ```
 
-Examples for GitLab, Azure DevOps, and Jenkins are in [examples/ci/](examples/ci/).
-
 SARIF results point at the line in the new specification, or at the closest parent when
 something was removed. Run `api_diff` from the root of the repository so that the file names
 match.
+
+
+
+### GitLab CI/CD
+
+The template does the same in merge requests, on gitlab.com and on self-hosted servers. It needs
+GitLab 17 or newer:
+
+```yaml
+include:
+  - remote: https://raw.githubusercontent.com/dehghandehnaviamin/api_diff/v0.4.0/gitlab/template.yml
+    inputs:
+      spec: openapi.yaml
+```
+
+| Input      | Default                       | Meaning                                                                |
+| ---------- | ----------------------------- | ---------------------------------------------------------------------- |
+| `spec`     | required                      | Path of the specification                                              |
+| `old`      | `spec` on the target branch   | What to compare with: a file, or `REVISION:PATH`                       |
+| `fail-on`  | `breaking`                    | `breaking`, `likely-breaking`, `warning`, or `none`                    |
+| `config`   | `api_diff.toml`, if it exists | Path of the configuration file                                         |
+| `job-name` | `api-compatibility`           | To check several specifications, include the template once for each     |
+| `stage`    | `test`                        | Stage of the job                                                       |
+| `image`    | the image of this version     | Image to use, such as a [copy on your own server](#self-hosted-gitlab) |
+
+The merge request links to the HTML report and lists the changes under Code Quality. GitLab shows
+that list once the job has also run on the default branch, because it compares the two.
+
+#### Comment on the merge request
+
+GitLab does not let jobs write comments with their own token. To get one comment that later runs
+update, add an access token as a CI/CD variable:
+
+1. Create a project access token with the role *Reporter* and the scope `api`. On gitlab.com this
+   needs a paid plan; without one, use a personal access token of an account made for this.
+2. Add it under *Settings > CI/CD > Variables* as `API_DIFF_TOKEN`. Make it masked, but not
+   protected, because jobs of unprotected branches do not get protected variables.
+
+Everyone who can push a branch can read such a variable in a job, so do not use the token of an
+account that can do more.
+
+#### Self-hosted GitLab
+
+The template uses the address and the certificate of the server that runs it, so there is nothing to
+set up as long as the server can reach GitHub and the runners can reach `ghcr.io`. Otherwise:
+
+- Copy [`gitlab/template.yml`](gitlab/template.yml) to a project on your server and include it from
+  there with `project` and `file`, or `local`, instead of `remote`.
+- Copy the image to a registry that the runners can reach, and pass its name as `image`:
+
+  ```bash
+  docker pull --platform linux/amd64 ghcr.io/dehghandehnaviamin/api_diff:0.4.0
+  docker tag ghcr.io/dehghandehnaviamin/api_diff:0.4.0 registry.example.com/tools/api_diff:0.4.0
+  docker push registry.example.com/tools/api_diff:0.4.0
+  ```
+
+- Runners with the shell executor do not use images. Install `api_diff`, `git`, `curl`, and `jq` on
+  them, and [`gitlab/compare.sh`](gitlab/compare.sh) as `api_diff_gitlab`.
+
+For GitLab versions before 17, copy the job from
+[`examples/ci/gitlab-ci.yml`](examples/ci/gitlab-ci.yml).
+
+
+
+### Other CI systems
+
+Examples for Azure DevOps and Jenkins are in [examples/ci/](examples/ci/).
 
 ## Configuration
 
@@ -420,6 +487,7 @@ open report.html
 - [X] Path parameter rename detection
 - [ ] Endpoint rename detection (heuristic)
 - [X] GitHub Action with pull request comments
+- [X] GitLab template with merge request comments
 - [ ] WASM playground
 - [ ] VS Code extension
 

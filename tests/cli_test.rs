@@ -202,3 +202,50 @@ paths:
     assert_eq!(place["artifactLocation"]["uri"], "api/models/pet.yaml");
     assert_eq!(place["region"]["startLine"], 3);
 }
+
+#[test]
+fn writes_a_code_quality_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("api dir")).expect("mkdir");
+    std::fs::copy(NEW, dir.path().join("api dir/spec.yaml")).expect("copy");
+    let findings = |new: &str| {
+        let output = run(dir.path(), &[OLD, new, "--code-quality", "out/r.json"]);
+        assert!(output.status.success(), "{output:?}");
+        let report = std::fs::read_to_string(dir.path().join("out/r.json")).expect("report");
+        let report: serde_json::Value = serde_json::from_str(&report).expect("json");
+        report.as_array().expect("array").clone()
+    };
+
+    let all = findings("./api dir/spec.yaml");
+    let finding = all
+        .iter()
+        .find(|f| f["check_name"] == "parameter/parameter-became-required")
+        .expect("finding");
+    assert_eq!(finding["severity"], "critical");
+    assert_eq!(finding["location"]["path"], "api dir/spec.yaml");
+    let line = finding["location"]["lines"]["begin"]
+        .as_u64()
+        .expect("line");
+    let spec = std::fs::read_to_string(NEW).expect("spec");
+    let line = spec.lines().nth(line as usize - 1).expect("line");
+    assert!(line.contains("name: limit"), "{line}");
+
+    let fingerprints = |all: &[serde_json::Value]| {
+        let all = all.iter().map(|f| f["fingerprint"].to_string());
+        all.collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(fingerprints(&all).len(), all.len(), "{all:?}");
+
+    // GitLab recognizes a finding after its line has moved.
+    let moved = format!("# comment\n{spec}");
+    write(&dir.path().join("api dir"), "spec.yaml", &moved);
+    assert_eq!(
+        fingerprints(&findings("api dir/spec.yaml")),
+        fingerprints(&all)
+    );
+
+    let unchanged = run(dir.path(), &[OLD, OLD, "--code-quality", "same.json"]);
+    assert!(unchanged.status.success(), "{unchanged:?}");
+    let report = std::fs::read_to_string(dir.path().join("same.json")).expect("report");
+    assert_eq!(report, "[]");
+}

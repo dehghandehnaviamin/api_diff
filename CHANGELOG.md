@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+### Added
+
+- GitLab CI/CD template (`gitlab/template.yml`) that compares a specification in merge requests,
+  on gitlab.com and on self-hosted servers
+- `--code-quality` writes a report that GitLab shows in merge requests
+- The container image has `api_diff_gitlab`, which the template runs. With an access token, it keeps
+  one comment on the merge request up to date
+
+### Changed
+
+- The GitLab example uses the container image instead of building api_diff in every pipeline
+
 ## [0.3.0] - 2026-12-23
 
 Some changes are judged differently than before, so a pipeline with `--fail-on` can have another
@@ -87,7 +101,8 @@ here.
 - `$dynamicRef`, `$anchor`, `$id`, and dialects set with `jsonSchemaDialect` are not resolved
 - `$ref`s to URLs are not downloaded
 
-[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/dehghandehnaviamin/api_diff/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/dehghandehnaviamin/api_diff/releases/tag/v0.2.0
